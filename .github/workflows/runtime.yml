@@ -62,7 +62,7 @@ jobs:
         run: |
           brew install ghc cabal-install
           cabal update
-          cabal install --lib aeson
+          cabal install --lib aeson --package-env "$RUNNER_TEMP/aeson-env"
       - uses: actions/cache/save@v4
         if: always()
         with:
