@@ -50,18 +50,14 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Install GHC and inspect sandbox APIs
+      - name: Install GHC and Aeson
         run: |
           brew install ghc cabal-install
-          ghc --version; cabal --version
-          echo GHC_LIB=$(ghc --print-libdir)
-          ls "$(ghc --print-libdir)/package.conf.d" | head; touch "$(ghc --print-libdir)/package.conf.d/probe" && rm "$(ghc --print-libdir)/package.conf.d/probe" && echo writable
-          ls -l /usr/bin/sandbox-exec; xcrun --show-sdk-path
-          find "$(xcrun --show-sdk-path)" -name sandbox.h | head -1
-          nm -gU /usr/lib/system/libsystem_sandbox.dylib 2>/dev/null | grep sandbox_init | head -2 || true
-          nm -gU /usr/lib/libsandbox.1.dylib 2>/dev/null | grep sandbox_init | head -2 || true
-          python3 - <<'PY'
-          import ctypes
-          lib=ctypes.CDLL('/usr/lib/libsandbox.1.dylib')
-          print(hasattr(lib,'sandbox_init'))
-          PY
+          ghc --version
+          cabal update
+          cabal install --lib aeson
+          find "$HOME/.cabal/store" -maxdepth 3 -name package.db -print
+          find "$HOME/.ghc" -path '*/environments/default' -print -exec cat {} \;
+          db=$(find "$HOME/.cabal/store" -maxdepth 3 -name package.db | head -1)
+          printf '{-# LANGUAGE OverloadedStrings #-}\nimport Data.Aeson\nmain = print (encode (object ["ok" .= True]))\n' > Main.hs
+          ghc -ignore-dot-ghci -package-env - -package-db "$db" -package=aeson Main.hs -e main
