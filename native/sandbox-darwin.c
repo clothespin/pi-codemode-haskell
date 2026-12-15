@@ -53,11 +53,7 @@ static void quoted_append(char *buf, size_t cap, size_t *len, const char *prefix
 
 static void allow_read(char *buf, size_t cap, size_t *len, const char *path, int subpath) {
     if (!path || !*path) return;
-    char rule[PATH_MAX + 128];
-    snprintf(rule, sizeof rule, "(allow file-read* (%s \"%s\"))\n", subpath ? "subpath" : "literal", path);
-    // Escape quotes in a separate quoted append for paths with unusual characters.
-    quoted_append(buf, cap, len, "(allow file-read* (", path, "\"))\n");
-    (void)rule;
+    quoted_append(buf, cap, len, subpath ? "(allow file-read* (subpath " : "(allow file-read* (literal ", path, "\"))\n");
 }
 
 static void allow_ancestors(char *buf, size_t cap, size_t *len, const char *path) {
