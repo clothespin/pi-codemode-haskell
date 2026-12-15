@@ -24,8 +24,8 @@ test('warns once, then switches back when system GHC recovers', async () => {
 });
 
 test('broken namespaces do not cause a compiler download', async () => {
-  const select = runtimeSelector(async () => { throw Error('bwrap: creating namespace failed'); }, async () => '/cache');
-  await expect(select(console.warn)).rejects.toThrow('bubblewrap');
+  const select = runtimeSelector(async () => { throw Error('sandbox: unshare failed'); }, async () => '/cache');
+  await expect(select(console.warn)).rejects.toThrow('unprivileged user namespaces');
 });
 
 test('bad checksum is rejected before extraction and leaves no cache entry', async () => {

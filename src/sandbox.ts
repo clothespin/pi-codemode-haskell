@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sandboxArgs } from './runtime.mjs';
+import { launcher, sandboxArgs } from './runtime.mjs';
 
 const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
@@ -49,7 +49,7 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
 
   try {
     signal.throwIfAborted();
-    if (process.platform !== "linux") throw new Error("Haskell codemode requires Linux and bubblewrap");
+    if (process.platform !== "linux") throw new Error("Haskell codemode requires Linux");
     if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
     dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
     const source = join(dir, "Main.hs");
@@ -57,7 +57,7 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
     signal.throwIfAborted();
 
     // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
-    const child = spawn('/usr/bin/prlimit', sandboxArgs(source, runtime), { cwd: dir, env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(launcher, sandboxArgs(source, runtime), { cwd: dir, env: {}, stdio: ["pipe", "pipe", "pipe"] });
     let launchError: Error | undefined;
     child.on("error", (e) => { launchError = e; });
     const closed = new Promise<number | null>((resolve) => child.once("close", resolve));

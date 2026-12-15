@@ -169,6 +169,32 @@ main = emitJson (toJSON (Item 42))`, unexpected);
   expect(result.output).toEqual(['42']);
 });
 
+test("Template Haskell cannot see the project or host filesystem", async () => {
+  const result = await runHaskell(`{-# LANGUAGE TemplateHaskell #-}
+import Language.Haskell.TH.Syntax (runIO)
+import System.Directory (doesFileExist)
+import Pi.Codemode
+import Data.Aeson
+main = emitJson (toJSON $(do
+  visible <- runIO $ mapM doesFileExist [${JSON.stringify(import.meta.path)}, "/etc/passwd", "/proc/1/environ"]
+  if or visible then fail "host files visible during compilation" else [| True |]))`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(['true']);
+});
+
+test("scratch writes are private and mounted sources are read-only", async () => {
+  const result = await runHaskell(prelude + `import System.IO.Error (tryIOError)
+main = do
+  writeFile \"/tmp/marker\" \"private\"
+  result <- tryIOError (appendFile \"/work/Main.hs\" \"-- forbidden\")
+  emitJson (toJSON (either (const True) (const False) result))`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(['true']);
+  const next = await runHaskell(prelude + `import System.Directory (doesFileExist)
+main = doesFileExist \"/tmp/marker\" >>= emitJson . toJSON`, unexpected);
+  expect(next.output).toEqual(['false']);
+});
+
 test("bounds emitted output", async () => {
   const result = await runHaskell(prelude + `import qualified Data.Text as T
 main = emit (T.replicate 70000 "x")`, unexpected);

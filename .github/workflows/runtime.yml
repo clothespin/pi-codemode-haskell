@@ -18,7 +18,7 @@ jobs:
       - name: Test with the isolated compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap xz-utils
+          sudo apt-get install -y xz-utils
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bun install --ignore-scripts
           export PI_HASKELL_TEST_RUNTIME="$RUNNER_TEMP/runtime"

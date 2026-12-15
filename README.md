@@ -4,9 +4,9 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 ## Get started
 
-Use Linux with unprivileged user namespaces, Pi with `ctx.executeTool`, **bubblewrap** (`--disable-userns`) and **util-linux** (`prlimit`).
+Use Pi with `ctx.executeTool` on Linux x86-64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled). The extension includes a static sandbox launcher; no bubblewrap or prlimit installation is needed.
 
-Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails on Linux x86-64, setup tries a verified 35 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other architectures need system GHC.
+Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails on Linux x86-64, setup tries a verified 35 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other architectures require a matching native launcher and system GHC.
 
 Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
@@ -90,7 +90,7 @@ main = do
 
 ## Isolation and limits
 
-Compilation and execution run inside bubblewrap without the checkout, home directory, host environment or network. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
+Compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`, without the checkout, home directory, host environment or network. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
 
 The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Processes are limited to 2 GiB of address space and 30 CPU seconds each; scratch space is 64 MiB.
 

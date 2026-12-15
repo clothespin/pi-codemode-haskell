@@ -11,23 +11,10 @@ const exec = promisify(execFile);
 const bridge = fileURLToPath(new URL('../haskell/Pi/Codemode.hs', import.meta.url));
 const digest = '9ef7e4c83f1f04d1e022e5b9dc04a49304b9dae6602fcbf4de7194c1c3907327';
 const url = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-1/ghc-linux-x64.tar.xz';
-const limits = ['--as=2147483648', '--cpu=30', '--core=0', '--'];
+export const launcher = fileURLToPath(new URL(`../native/sandbox-${process.arch}`, import.meta.url));
 
-// Apply limits before bwrap: the private runtime doesn't need the host's prlimit or libc.
 export function sandboxArgs(source, runtime) {
-  return [...limits, '/usr/bin/bwrap',
-    '--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent', '--new-session',
-    '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
-    '--setenv', 'HOME', '/tmp', '--setenv', 'TMPDIR', '/tmp',
-    ...(runtime ? ['--ro-bind', join(runtime, 'usr'), '/usr'] :
-      ['--ro-bind', '/usr/bin', '/usr/bin', '--ro-bind', '/usr/lib', '/usr/lib']),
-    '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
-    '--symlink', 'usr/lib', '/lib64', '--proc', '/proc', '--dev', '/dev',
-    '--size', '67108864', '--tmpfs', '/tmp',
-    '--ro-bind', source, '/work/Main.hs', '--ro-bind', bridge, '/work/Pi/Codemode.hs',
-    '--chdir', '/work', '--',
-    ...(runtime ? ['/usr/lib/ghc/bin/ghc', '-B/usr/lib/ghc'] : ['/usr/bin/ghc']),
-    '-ignore-dot-ghci', '-package-env', '-', '-package=aeson', 'Main.hs', '-e', 'main'];
+  return [source, bridge, runtime ? join(runtime, 'usr') : ''];
 }
 
 const probe = `{-# LANGUAGE TemplateHaskell #-}
@@ -43,7 +30,7 @@ async function check(runtime, signal) {
   try {
     const source = join(dir, 'Main.hs');
     await writeFile(source, probe);
-    await exec('/usr/bin/prlimit', sandboxArgs(source, runtime), { cwd: dir, env: {}, timeout: 15000, signal });
+    await exec(launcher, sandboxArgs(source, runtime), { cwd: dir, env: {}, timeout: 15000, signal });
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -89,7 +76,9 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
     } catch (e) {
       signal.throwIfAborted();
       const reason = String(e.stderr || e.message).trim();
-      if (e.code === 'ENOENT' || /^(prlimit:|bwrap: (?!execvp))/.test(reason)) throw new Error(`Check bubblewrap and prlimit: ${reason}`);
+      if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
+        throw new Error(`Cannot start Haskell sandbox. Check the launcher and unprivileged user namespaces: ${reason}`);
+      }
       if (process.arch !== 'x64') throw new Error(`Install system GHC with Aeson 2.x: ${reason}`);
       if (!warned && hasCompiler()) {
         notify(`Installed GHC failed the sandbox check. Check /usr/bin/ghc, Aeson 2.x and Template Haskell. Trying fallback. ${reason.slice(0, 400)}`, 'warning');
