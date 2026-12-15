@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
     env[0] = homevar; env[1] = tmpvar;
     char *args[16]; int n = 0;
     args[n++] = (char *)ghc;
-    args[n++] = "-ignore-dot-ghci"; args[n++] = "-package-env"; args[n++] = "-";
+    args[n++] = "-v3"; args[n++] = "-ignore-dot-ghci"; args[n++] = "-package-env"; args[n++] = "-";
     if (pkgdb && *pkgdb) { args[n++] = "-package-db"; args[n++] = (char *)pkgdb; }
     args[n++] = "-package=aeson"; args[n++] = "-i../"; args[n++] = "../Main.hs"; args[n++] = "-e"; args[n++] = "main"; args[n++] = NULL;
     execve(ghc, args, env);
