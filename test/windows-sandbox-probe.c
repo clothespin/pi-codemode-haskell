@@ -151,9 +151,11 @@ static int worker(const WCHAR *scratch) {
     return 1;
 }
 
-static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source) {
-    WCHAR command[3 * MAX_PATH + 128], executable[MAX_PATH];
+static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source, const WCHAR *package_db) {
+    WCHAR command[4 * MAX_PATH + 192], executable[MAX_PATH], packages[MAX_PATH + 48] = L"";
     if (!path(executable, scratch, L"smoke.exe")) return fail("Resolve smoke executable", 0);
+    if (*package_db && swprintf(packages, ARRAYSIZE(packages), L"-i.. -package-db \"%ls\" -package aeson", package_db) < 0)
+        return fail("Package database path too long", 0);
     STARTUPINFOW startup = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES };
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -161,13 +163,17 @@ static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source) 
     for (int compile = 1; compile >= 0; --compile) {
         /* The GHC library path must not rely on the sandboxed DOS volume lookup. */
         int len = compile ? swprintf(command, ARRAYSIZE(command),
-            L"\"%ls\" -B" TOOLCHAIN_DRIVE L"\\lib -v0 -tmpdir . -odir . -hidir . -no-user-package-db -package-env - -o smoke.exe \"%ls\"",
-            ghc, source) : swprintf(command, ARRAYSIZE(command), L"\"%ls\"", executable);
+            L"\"%ls\" -B" TOOLCHAIN_DRIVE L"\\lib -v0 -tmpdir . -odir . -hidir . -no-user-package-db -package-env - %ls -o smoke.exe \"%ls\"",
+            ghc, packages, source) : swprintf(command, ARRAYSIZE(command), L"\"%ls\"", executable);
         if (len < 0) return fail("Smoke command line too long", 0);
         PROCESS_INFORMATION pi;
         if (!CreateProcessW(compile ? ghc : executable, command, NULL, NULL, TRUE,
                 CREATE_NO_WINDOW, NULL, scratch, &startup, &pi)) return fail("Start smoke compiler or executable", GetLastError());
         CloseHandle(pi.hThread);
+        if (!compile && *package_db) {
+            printf("worker:%lu\n", pi.dwProcessId);
+            fflush(stdout);
+        }
         DWORD status = WaitForSingleObject(pi.hProcess, GHC_DEADLINE_MS), code = 0;
         if (status == WAIT_OBJECT_0 && !GetExitCodeProcess(pi.hProcess, &code)) code = GetLastError();
         CloseHandle(pi.hProcess);
@@ -178,7 +184,7 @@ static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source) 
 }
 
 static int child(WCHAR **argv) {
-    const WCHAR *scratch = argv[2], *source = argv[3], *secret = argv[4], *ghc = argv[8];
+    const WCHAR *scratch = argv[2], *source = argv[3], *secret = argv[4], *ghc = argv[8], *package_db = argv[9];
     BOOL lpac = wcscmp(argv[6], L"1") == 0;
     if (check_token()) return 1;
     if (GetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", NULL, 0) != 0)
@@ -221,7 +227,8 @@ static int child(WCHAR **argv) {
         puts("network: Winsock unavailable in LPAC");
     }
 
-    if (*ghc && run_ghc(ghc, scratch, source)) return 1;
+    if (*ghc && run_ghc(ghc, scratch, source, package_db)) return 1;
+    if (*package_db) return fail("Expected the bridge job to be cancelled while the script awaited a reply", 0);
     WCHAR command[2 * MAX_PATH + 32];
     if (swprintf(command, ARRAYSIZE(command), L"\"%ls\" --worker \"%ls\"", argv[0], scratch) < 0)
         return fail("Worker command line too long", 0);
@@ -237,8 +244,9 @@ static int child(WCHAR **argv) {
     return 1; /* A passing run kills the worker and child while both are still running. */
 }
 
-static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
-    WCHAR ghc[MAX_PATH] = L"";
+static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR *store_entry, const WCHAR *checkout) {
+    WCHAR ghc[MAX_PATH] = L"", package_db[MAX_PATH] = L"";
+    static WCHAR fixture[MAX_PATH], bridge_in[MAX_PATH], bridge_dir[MAX_PATH], bridge_out[MAX_PATH];
     if (toolchain) {
         if ((toolchain[0] < L'A' || (toolchain[0] > L'Z' && toolchain[0] < L'a') || toolchain[0] > L'z') ||
                 toolchain[1] != L':' || toolchain[2] != L'\\' || !toolchain[3] ||
@@ -246,6 +254,19 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
             return fail("Expected an absolute toolchain directory and a numeric GHC version", 0);
         if (swprintf(ghc, ARRAYSIZE(ghc), TOOLCHAIN_DRIVE L"\\bin\\ghc-%ls.exe", version) < 0)
             return fail("GHC version string too long", 0);
+    }
+    if (checkout) {
+        WCHAR absolute[MAX_PATH], prefix[MAX_PATH];
+        int n = swprintf(prefix, ARRAYSIZE(prefix), L"ghc-%ls", version);
+        if (n <= 0 || wcsncmp(store_entry, prefix, (size_t)n) != 0 ||
+                (store_entry[n] && (store_entry[n] != L'-' || !store_entry[n + 1] ||
+                    wcsspn(store_entry + n + 1, L"0123456789abcdef") != wcslen(store_entry + n + 1))))
+            return fail("Expected a Cabal store entry named ghc-<version>[-<abi>]", 0);
+        DWORD size = GetFullPathNameW(checkout, ARRAYSIZE(absolute), absolute, NULL);
+        if (!size || size >= ARRAYSIZE(absolute) || !path(fixture, absolute, L"test\\windows-bridge-smoke.hs") ||
+                !path(bridge_in, absolute, L"haskell\\Pi\\Codemode.hs") ||
+                swprintf(package_db, ARRAYSIZE(package_db), TOOLCHAIN_DRIVE L"\\pi-deps\\%ls\\package.db", store_entry) < 0)
+            return fail("Resolve checkout and Aeson package database", 0);
     }
     BYTE admin_sid[SECURITY_MAX_SID_SIZE];
     DWORD sid_bytes = sizeof(admin_sid);
@@ -264,11 +285,13 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
                 id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]) < 0) return fail("Resolve probe paths", 0);
     /* Heap/static buffers avoid a large Windows stack frame. No caller-controlled path is rewritten. */
     static WCHAR root[MAX_PATH], staged[MAX_PATH], scratch[MAX_PATH], source[MAX_PATH];
-    static WCHAR program[MAX_PATH], secret[MAX_PATH], public_file[MAX_PATH], ready[MAX_PATH], command[7 * MAX_PATH + 48];
+    static WCHAR program[MAX_PATH], secret[MAX_PATH], public_file[MAX_PATH], ready[MAX_PATH], command[8 * MAX_PATH + 64];
     if (swprintf(root, MAX_PATH, L"%ls%ls", temp, profile) < 0 || !path(staged, root, L"staged") ||
             !path(scratch, staged, L"scratch") || !path(source, staged, L"Main.hs") ||
             !path(program, staged, L"probe.exe") || !path(secret, root, L"private.txt") ||
-            !path(public_file, root, L"packages.txt") || !path(ready, scratch, L"worker-ready")) return fail("Probe path too long", 0);
+            !path(public_file, root, L"packages.txt") || !path(ready, scratch, L"worker-ready") ||
+            (checkout && (!path(bridge_dir, staged, L"Pi") || !path(bridge_out, bridge_dir, L"Codemode.hs"))))
+        return fail("Probe path too long", 0);
     if (!CreateDirectoryW(root, NULL)) return fail("Create unique probe root", GetLastError());
 
     int result = 1;
@@ -304,8 +327,14 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
         REQUIRE(status == ERROR_SUCCESS, "Grant read/execute on the disposable toolchain", status);
         toolchain_granted = TRUE;
     }
-    CHECK(write_file(source, toolchain ? th_source : "source") && write_file(secret, "private") &&
-        write_file(public_file, "all application packages"), "Write probe inputs");
+    if (checkout) {
+        CHECK(GetFileAttributesW(package_db) != INVALID_FILE_ATTRIBUTES, "Locate the Aeson package database");
+        CHECK(CreateDirectoryW(bridge_dir, NULL) && CopyFileW(bridge_in, bridge_out, TRUE) &&
+            CopyFileW(fixture, source, TRUE), "Stage the repository's bridge and test fixture read-only");
+    } else {
+        CHECK(write_file(source, toolchain ? th_source : "source"), "Write probe source");
+    }
+    CHECK(write_file(secret, "private") && write_file(public_file, "all application packages"), "Write probe inputs");
     BYTE aap_sid[SECURITY_MAX_SID_SIZE];
     sid_bytes = sizeof(aap_sid);
     CHECK(CreateWellKnownSid(WinBuiltinAnyPackageSid, NULL, aap_sid, &sid_bytes), "Get All Application Packages SID");
@@ -355,11 +384,12 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
         handles, sizeof(handles), NULL, NULL), "Allowlist probe pipes");
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
         &job, sizeof(job), NULL, NULL), "Attach job at process creation");
-    REQUIRE(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\" \"%ls\"",
-        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file, ghc) >= 0, "Child command line too long", 0);
+    REQUIRE(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\" \"%ls\" \"%ls\"",
+        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file, ghc, package_db) >= 0,
+        "Child command line too long", 0);
     CHECK(SetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", L"canary"), "Set host environment canary");
     /* CreateProcess needs profile variables to construct the AppContainer environment. */
-    static WCHAR environment[5 * (MAX_PATH + 16) + 1];
+    static WCHAR environment[6 * (MAX_PATH + 32) + 1];
     const WCHAR *names[] = { L"APPDATA", L"LOCALAPPDATA", L"SystemRoot", L"USERPROFILE", L"WINDIR" };
     WCHAR *next = environment;
     for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
@@ -369,6 +399,11 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
         len = GetEnvironmentVariableW(names[i], next, MAX_PATH);
         CHECK(len != 0 && len < MAX_PATH, "Read Windows environment prerequisite");
         next += len + 1;
+        if (checkout && i == 1) {
+            int extra = swprintf(next, MAX_PATH + 32, L"PI_PROBE_CHECKOUT_FILE=%ls", fixture);
+            REQUIRE(extra > 0, "Set checkout fixture path", 0);
+            next += extra + 1;
+        }
     }
     CHECK(CreateProcessW(program, command, NULL, NULL, TRUE,
         EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
@@ -377,12 +412,13 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
     CloseHandle(out_write); out_write = NULL;
     DWORD written;
     CHECK(WriteFile(in_write, "ok", 2, &written, NULL) && written == 2, "Write test input to child stdin");
-    CloseHandle(in_write); in_write = NULL;
+    if (!checkout) { CloseHandle(in_write); in_write = NULL; }
     CHECK(ResumeThread(pi.hThread) != (DWORD)-1, "Resume AppContainer child");
 
     char output[4096] = {0};
     DWORD used = 0;
     unsigned long worker_pid = 0;
+    BOOL replied = FALSE, worker_ready = FALSE;
     ULONGLONG deadline = GetTickCount64() + (toolchain ? GHC_DEADLINE_MS : DEADLINE_MS);
     do {
         DWORD wait = WaitForSingleObject(pi.hProcess, 20);
@@ -394,10 +430,19 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
             CHECK(ReadFile(out_read, output + used, available < remaining ? available : remaining,
                 &got, NULL), "Read probe stdout");
             used += got;
+            if (checkout && !replied && strchr(output, '\n') && strstr(output, "\"op\":\"call\"") &&
+                    strstr(output, "\"name\":\"echo\"") && strstr(output, "\"probe\":42")) {
+                const char reply[] = "{\"value\":{\"reply\":7}}\n";
+                CHECK(WriteFile(in_write, reply, sizeof(reply) - 1, &written, NULL) && written == sizeof(reply) - 1,
+                    "Send protocol reply to Pi.Codemode");
+                replied = TRUE;
+            }
             const char *line = strstr(output, "worker:");
             if (line && strchr(line, '\n')) sscanf(line, "worker:%lu", &worker_pid);
         }
-        if (worker_pid != 0 && GetFileAttributesW(ready) != INVALID_FILE_ATTRIBUTES) break;
+        worker_ready = worker_pid != 0 && (checkout ? replied && strstr(output, "\"name\":\"wait\"") != NULL
+            : GetFileAttributesW(ready) != INVALID_FILE_ATTRIBUTES);
+        if (worker_ready) break;
         if (wait == WAIT_OBJECT_0) {
             DWORD exit_code;
             CHECK(GetExitCodeProcess(pi.hProcess, &exit_code), "Get AppContainer child exit code");
@@ -405,12 +450,16 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
             REQUIRE(FALSE, "AppContainer child exited before worker became ready", exit_code);
         }
     } while (GetTickCount64() < deadline);
-    if (worker_pid == 0 || GetFileAttributesW(ready) == INVALID_FILE_ATTRIBUTES) {
+    if (!worker_ready) {
         fprintf(stderr, "Sandbox child output (pid %lu, worker %lu): %s\n", pi.dwProcessId, worker_pid, output);
         REQUIRE(FALSE, "Worker did not report readiness before deadline", WAIT_TIMEOUT);
     }
-    REQUIRE(!toolchain || strstr(output, "th-and-runtime-ok") != NULL,
-        "Expected the Template Haskell and runtime private-file checks to pass", 0);
+    if (checkout) {
+        REQUIRE(strstr(output, "\"value\":\"bridge-compile-runtime-ok\"") && strstr(output, "\"value\":\"\xce\xbb\""),
+            "Expected the bridge reply, UTF-8 output and isolation checks to pass", 0);
+    } else {
+        REQUIRE(!toolchain || strstr(output, "th-and-runtime-ok") != NULL, "Expected the GHC smoke test to pass", 0);
+    }
     descendant = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, worker_pid);
     CHECK(descendant != NULL, "Open worker for cancellation check");
     BOOL in_job;
@@ -451,7 +500,8 @@ cleanup:
         if (FAILED(hr)) result = fail("Delete temporary AppContainer profile", (DWORD)hr);
     }
     if (toolchain) {
-        const WCHAR *names[] = { L"Main.hi", L"Main.o", L"Main.dyn_hi", L"Main.dyn_o", L"smoke.exe" };
+        const WCHAR *names[] = { L"Main.hi", L"Main.o", L"Main.dyn_hi", L"Main.dyn_o", L"smoke.exe",
+            L"Pi\\Codemode.hi", L"Pi\\Codemode.o", L"Pi\\Codemode.dyn_hi", L"Pi\\Codemode.dyn_o" };
         for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
             WCHAR file[MAX_PATH];
             if (path(file, scratch, names[i])) DeleteFileW(file);
@@ -462,11 +512,18 @@ cleanup:
     DeleteFileW(source);
     DeleteFileW(secret);
     DeleteFileW(public_file);
+    if (checkout) {
+        WCHAR compiled_dir[MAX_PATH];
+        if (path(compiled_dir, scratch, L"Pi")) RemoveDirectoryW(compiled_dir);
+        DeleteFileW(bridge_out);
+        RemoveDirectoryW(bridge_dir);
+    }
     RemoveDirectoryW(scratch);
     RemoveDirectoryW(staged);
     if (!RemoveDirectoryW(root)) result = fail("Delete temporary probe directory", GetLastError());
     if (result == 0) {
-        if (toolchain) puts("PASS (GHC): Template Haskell compiled and executed; both phases denied access to the private file");
+        if (checkout) puts("PASS (bridge): Pi.Codemode round-trip, UTF-8 output, private/checkout read denial, and cancelled Haskell tool wait");
+        else if (toolchain) puts("PASS (GHC): Template Haskell compiled and executed; both phases denied access to the private file");
         if (strstr(output, "network:") != NULL) puts("LPAC: Winsock could not initialize; no loopback connection attempted");
         else puts("TCP loopback connection blocked");
         printf("PASS (%s): token, read-only source, scratch write, private-file denial, clean environment, pipes and job tree cleanup\n",
@@ -476,11 +533,13 @@ cleanup:
 }
 
 int wmain(int argc, WCHAR **argv) {
-    if (argc == 9 && wcscmp(argv[1], L"--child") == 0) return child(argv);
+    if (argc == 10 && wcscmp(argv[1], L"--child") == 0) return child(argv);
     if (argc == 3 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2]);
-    if (argc == 1) return parent(FALSE, NULL, NULL);
-    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE, NULL, NULL);
-    if (argc == 4 && wcscmp(argv[1], L"--ghc") == 0) return parent(FALSE, argv[2], argv[3]);
-    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac | --ghc <disposable bindist directory> <version>]\n");
+    if (argc == 1) return parent(FALSE, NULL, NULL, NULL, NULL);
+    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE, NULL, NULL, NULL, NULL);
+    if (argc == 4 && wcscmp(argv[1], L"--ghc") == 0) return parent(FALSE, argv[2], argv[3], NULL, NULL);
+    if (argc == 6 && wcscmp(argv[1], L"--bridge") == 0) return parent(FALSE, argv[2], argv[3], argv[4], argv[5]);
+    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac | --ghc <disposable bindist> <version> |\n"
+        "       --bridge <disposable bindist> <version> <Cabal store entry> <checkout>]\n");
     return 1;
 }
