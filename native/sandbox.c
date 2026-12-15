@@ -103,10 +103,6 @@ int main(int argc, char **argv) {
     int bundled = *argv[3] != 0;
     if (bundled) {
         bind_ro(argv[3], "usr", 1);
-        // glibc resolves $ORIGIN via readlink. Do not expose procfs.
-        CHECK(mkdir("proc", 0755));
-        CHECK(mkdir("proc/self", 0755));
-        CHECK(symlink("/usr/lib/ghc/bin/ghc", "proc/self/exe"));
     } else {
         CHECK(mkdir("usr", 0755));
         bind_ro("/usr/bin", "usr/bin", 1);
@@ -116,9 +112,27 @@ int main(int argc, char **argv) {
             bind_ro("/var/lib/ghc", "var/lib/ghc", 1);
         }
     }
+    // Debian and Ubuntu use $ORIGIN for GHC's shared libraries. Give the
+    // loader a synthetic executable path without mounting host procfs.
+    if (bundled || access("usr/lib/ghc/bin", F_OK) == 0) {
+        // glibc resolves $ORIGIN via readlink. Do not expose procfs.
+        CHECK(mkdir("proc", 0755));
+        CHECK(mkdir("proc/self", 0755));
+        CHECK(symlink("/usr/lib/ghc/bin/ghc", "proc/self/exe"));
+    }
     CHECK(symlink("usr/bin", "bin"));
     CHECK(symlink("usr/lib", "lib"));
+#if defined(__x86_64__)
+    if (!bundled && access("/lib64/ld-linux-x86-64.so.2", F_OK) == 0) {
+        CHECK(mkdir("lib64", 0755));
+        bind_ro("/lib64/ld-linux-x86-64.so.2", "lib64/ld-linux-x86-64.so.2", 0);
+    } else {
+        CHECK(symlink("usr/lib", "lib64"));
+    }
+#else
     CHECK(symlink("usr/lib", "lib64"));
+#endif
+
     CHECK(mkdir("work", 0755)); CHECK(mkdir("work/Pi", 0755));
     bind_ro(argv[1], "work/Main.hs", 0);
     bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
