@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
         while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return 125;
         return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     }
-    limit(RLIMIT_CPU, 30); limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 64UL * 1024 * 1024); limit(RLIMIT_DATA, 2147483648UL);
+    limit(RLIMIT_CPU, 30); limit(RLIMIT_CORE, 0); limit(RLIMIT_FSIZE, 64UL * 1024 * 1024);
     void *lib = dlopen("/usr/lib/libsandbox.1.dylib", RTLD_LAZY);
     if (!lib) { fprintf(stderr, "sandbox: libsandbox unavailable\n"); _exit(125); }
     sandbox_init_fn sandbox_init = (sandbox_init_fn)dlsym(lib, "sandbox_init");
