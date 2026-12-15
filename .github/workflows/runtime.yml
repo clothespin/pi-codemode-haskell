@@ -1,5 +1,5 @@
 name: Check fallback runtime
-on: workflow_dispatch
+on: [workflow_dispatch, pull_request]
 permissions:
   contents: read
 jobs:
@@ -19,6 +19,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap xz-utils
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bun install --ignore-scripts
           export PI_HASKELL_TEST_RUNTIME="$RUNNER_TEMP/runtime"
           mkdir -p "$PI_HASKELL_TEST_RUNTIME"
@@ -26,3 +27,7 @@ jobs:
           test -x "$PI_HASKELL_TEST_RUNTIME/usr/lib/ghc/bin/ghc"
           bun test
           sha256sum ghc-linux-x64.tar.xz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghc-linux-x64
+          path: ghc-linux-x64.tar.xz
