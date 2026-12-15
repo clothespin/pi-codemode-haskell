@@ -1,0 +1,359 @@
+/* Interactive Windows x64 launcher. Both GHC and its output stay in one LPAC job. */
+#define _WIN32_WINNT 0x0a00
+#include <windows.h>
+#include <aclapi.h>
+#include <ntsecapi.h>
+#include <sddl.h>
+#include <userenv.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+#define DRIVE L"X:"
+#define CLEANUP_MS 5000
+
+static int fail(const char *message, DWORD code) {
+    fprintf(stderr, "sandbox: %s (0x%08lx)\n", message, code);
+    return 125;
+}
+
+static BOOL path(WCHAR out[MAX_PATH], const WCHAR *left, const WCHAR *right) {
+    if (swprintf(out, MAX_PATH, L"%ls\\%ls", left, right) >= 0) return TRUE;
+    SetLastError(ERROR_FILENAME_EXCED_RANGE);
+    return FALSE;
+}
+
+static BOOL local_acl_volume(const WCHAR *name) {
+    WCHAR volume[MAX_PATH];
+    DWORD flags;
+    if (!GetVolumePathNameW(name, volume, ARRAYSIZE(volume)) ||
+        !GetVolumeInformationW(volume, NULL, 0, NULL, NULL, &flags, NULL, 0)) return FALSE;
+    if (GetDriveTypeW(volume) == DRIVE_FIXED && (flags & FILE_PERSISTENT_ACLS)) return TRUE;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+
+static DWORD access_rule(WCHAR *name, PSID sid, ACCESS_MODE mode, DWORD rights) {
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL current = NULL, updated = NULL;
+    DWORD rc = GetNamedSecurityInfoW(name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+        NULL, NULL, &current, NULL, &sd);
+    if (rc == ERROR_SUCCESS) {
+        EXPLICIT_ACCESSW ace = {0};
+        ace.grfAccessPermissions = rights;
+        ace.grfAccessMode = mode;
+        ace.grfInheritance = mode == REVOKE_ACCESS ? NO_INHERITANCE : SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        BuildTrusteeWithSidW(&ace.Trustee, sid);
+        rc = SetEntriesInAclW(1, &ace, current, &updated);
+        if (rc == ERROR_SUCCESS)
+            rc = SetNamedSecurityInfoW(name, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, updated, NULL);
+    }
+    LocalFree(updated);
+    LocalFree(sd);
+    return rc;
+}
+
+static DWORD low_label(WCHAR *name) {
+    PSECURITY_DESCRIPTOR sd = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"S:(ML;OICI;NW;;;LW)", SDDL_REVISION_1, &sd, NULL))
+        return GetLastError();
+    PACL label = NULL;
+    BOOL present, defaulted;
+    DWORD rc = ERROR_INVALID_SECURITY_DESCR;
+    if (GetSecurityDescriptorSacl(sd, &present, &label, &defaulted) && present)
+        rc = SetNamedSecurityInfoW(name, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION, NULL, NULL, NULL, label);
+    LocalFree(sd);
+    return rc;
+}
+
+/* Traversal is for the prepared runtime (reject links) or for stopped-job scratch (delete links, not targets). */
+static DWORD directory_tree(const WCHAR *dir, BOOL remove) {
+    DWORD attrs = GetFileAttributesW(dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD rc = GetLastError();
+        return remove && (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND) ? ERROR_SUCCESS : rc;
+    }
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+        if (!remove) return ERROR_REPARSE_TAG_INVALID;
+        return RemoveDirectoryW(dir) ? ERROR_SUCCESS : GetLastError();
+    }
+    WCHAR name[MAX_PATH];
+    if (!path(name, dir, L"*")) return GetLastError();
+    WIN32_FIND_DATAW entry;
+    HANDLE scan = FindFirstFileW(name, &entry);
+    if (scan == INVALID_HANDLE_VALUE) {
+        DWORD rc = GetLastError();
+        if (rc != ERROR_FILE_NOT_FOUND) return rc;
+    } else {
+        DWORD rc = ERROR_SUCCESS;
+        do {
+            if (wcscmp(entry.cFileName, L".") == 0 || wcscmp(entry.cFileName, L"..") == 0) continue;
+            if (!path(name, dir, entry.cFileName)) { rc = GetLastError(); break; }
+            if (!remove && (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) rc = ERROR_REPARSE_TAG_INVALID;
+            else if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) rc = directory_tree(name, remove);
+            else if (remove && !DeleteFileW(name)) rc = GetLastError();
+            if (rc != ERROR_SUCCESS) break;
+        } while (FindNextFileW(scan, &entry));
+        if (rc == ERROR_SUCCESS && GetLastError() != ERROR_NO_MORE_FILES) rc = GetLastError();
+        FindClose(scan);
+        if (rc != ERROR_SUCCESS) return rc;
+    }
+    return !remove || RemoveDirectoryW(dir) ? ERROR_SUCCESS : GetLastError();
+}
+
+static BOOL private_environment(WCHAR env[7 * (MAX_PATH + 16) + 1], const WCHAR *scratch) {
+    const WCHAR *names[] = { L"APPDATA", L"LOCALAPPDATA", L"SystemRoot", L"TEMP", L"TMP", L"USERPROFILE", L"WINDIR" };
+    WCHAR *p = env;
+    for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+        int n = swprintf(p, 16, L"%ls=", names[i]);
+        if (n <= 0) return FALSE;
+        p += n;
+        if (i == 3 || i == 4) {
+            n = swprintf(p, MAX_PATH, L"%ls", scratch);
+            if (n <= 0) return FALSE;
+        } else {
+            DWORD len = GetEnvironmentVariableW(names[i], p, MAX_PATH);
+            if (len == 0 || len >= MAX_PATH) return FALSE;
+            n = (int)len;
+        }
+        p += n + 1;
+    }
+    *p = 0;
+    return TRUE;
+}
+
+static BOOL duplicate_pipe(DWORD id, HANDLE *out) {
+    HANDLE input = GetStdHandle(id), self = GetCurrentProcess();
+    if (GetFileType(input) != FILE_TYPE_PIPE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return DuplicateHandle(self, input, self, out, 0, TRUE, DUPLICATE_SAME_ACCESS);
+}
+
+static BOOL appcontainer_token(void) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return FALSE;
+    DWORD value = 0, size;
+    BOOL ok = GetTokenInformation(token, TokenIsAppContainer, &value, sizeof(value), &size);
+    CloseHandle(token);
+    return ok && value != 0;
+}
+
+static int worker(const WCHAR *scratch, const WCHAR *source, const WCHAR *ghc, const WCHAR *db) {
+    if (!appcontainer_token()) return fail("worker requires an AppContainer", ERROR_ACCESS_DENIED);
+    WCHAR executable[MAX_PATH], command[3 * MAX_PATH + 256];
+    if (!path(executable, scratch, L"run.exe")) return fail("resolve script executable", GetLastError());
+    STARTUPINFOW startup = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES };
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    /* GHC diagnostics must not be consumed as protocol frames. */
+    startup.hStdOutput = startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    for (int compile = 1; compile >= 0; --compile) {
+        int n = compile ? swprintf(command, ARRAYSIZE(command),
+            L"\"%ls\" -B" DRIVE L"\\lib -v0 -i.. -tmpdir . -outputdir . -no-user-package-db -package-env - -package-db \"%ls\" -package aeson -o run.exe \"%ls\"",
+            ghc, db, source) : swprintf(command, ARRAYSIZE(command), L"\"%ls\"", executable);
+        if (n < 0) return fail("script command line too long", ERROR_FILENAME_EXCED_RANGE);
+        if (!compile) startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        PROCESS_INFORMATION process;
+        if (!CreateProcessW(compile ? ghc : executable, command, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                NULL, scratch, &startup, &process)) return fail(compile ? "start GHC" : "start Haskell script", GetLastError());
+        CloseHandle(process.hThread);
+        DWORD status = WaitForSingleObject(process.hProcess, INFINITE), code = 0;
+        BOOL got_status = status == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+        DWORD error = GetLastError();
+        CloseHandle(process.hProcess);
+        if (!got_status) return fail("read Haskell exit status", error);
+        if (code != 0) {
+            fprintf(stderr, "%s exited 0x%08lx\n", compile ? "GHC" : "Haskell script", code);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static BOOL drain_job(HANDLE job) {
+    if (!TerminateJobObject(job, ERROR_CANCELLED)) return FALSE;
+    ULONGLONG deadline = GetTickCount64() + CLEANUP_MS;
+    do {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
+        if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), NULL)) return FALSE;
+        if (!info.ActiveProcesses) return TRUE;
+        Sleep(20);
+    } while (GetTickCount64() < deadline);
+    SetLastError(WAIT_TIMEOUT);
+    return FALSE;
+}
+
+static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, WCHAR *store, DWORD host_pid) {
+    DWORD session;
+    USEROBJECTFLAGS flags;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
+        !GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &flags, sizeof(flags), NULL) || !(flags.dwFlags & WSF_VISIBLE))
+        return fail("native Windows requires an interactive desktop (not SSH or Session 0)", ERROR_NOT_SUPPORTED);
+    BYTE admin_sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(admin_sid);
+    BOOL admin;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admin_sid, &size) ||
+        !CheckTokenMembership(NULL, admin_sid, &admin) || admin)
+        return fail("run Pi as a standard user", ERROR_ACCESS_DENIED);
+
+    static WCHAR temp[MAX_PATH], root[MAX_PATH], staged[MAX_PATH], scratch[MAX_PATH], self[MAX_PATH], program[MAX_PATH];
+    static WCHAR source[MAX_PATH], module_dir[MAX_PATH], module[MAX_PATH], ghc[MAX_PATH], db[MAX_PATH], cancel[MAX_PATH];
+    WCHAR profile[64], prefix[32];
+    DWORD len = GetTempPathW(ARRAYSIZE(temp), temp), self_len = GetModuleFileNameW(NULL, self, ARRAYSIZE(self));
+    int n = swprintf(prefix, ARRAYSIZE(prefix), L"ghc-%ls", version);
+    if (n <= 4 || wcsspn(version, L"0123456789.") != wcslen(version) || wcsncmp(store, prefix, (size_t)n) != 0 ||
+        (store[n] && (store[n] != L'-' || !store[n + 1] || wcsspn(store + n + 1, L"0123456789abcdef") != wcslen(store + n + 1))))
+        return fail("invalid prepared compiler version or store", ERROR_INVALID_PARAMETER);
+    GUID id;
+    if (!host_pid || !RtlGenRandom(&id, sizeof(id)) || !len || len >= ARRAYSIZE(temp) || !self_len || self_len >= ARRAYSIZE(self) ||
+        swprintf(profile, ARRAYSIZE(profile), L"PiHaskell-%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
+            id.Data1, id.Data2, id.Data3, id.Data4[0], id.Data4[1], id.Data4[2], id.Data4[3],
+            id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]) < 0 ||
+        swprintf(root, MAX_PATH, L"%ls%ls", temp, profile) < 0 || !path(staged, root, L"input") ||
+        !path(scratch, staged, L"scratch") || !path(program, staged, L"sandbox.exe") || !path(source, staged, L"Main.hs") ||
+        !path(module_dir, staged, L"Pi") || !path(module, module_dir, L"Codemode.hs") ||
+        swprintf(ghc, MAX_PATH, DRIVE L"\\bin\\ghc-%ls.exe", version) < 0 ||
+        swprintf(db, MAX_PATH, DRIVE L"\\pi-deps\\%ls\\package.db", store) < 0 ||
+        swprintf(cancel, MAX_PATH, L"%ls.cancel", input) < 0) return fail("resolve sandbox paths", ERROR_INVALID_PARAMETER);
+
+    DWORD rc;
+    int result = 125;
+    BOOL mapped = FALSE, granted = FALSE, created = FALSE, initialized = FALSE, owns_mutex = FALSE, drained;
+    PSID sid = NULL, *cap_groups = NULL, *cap_sids = NULL;
+    DWORD cap_group_count = 0, cap_count = 0;
+    HANDLE owner = NULL, mutex = NULL, job = NULL, pipes[3] = {0};
+    PROCESS_INFORMATION pi = {0};
+    STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES } };
+#define EXPECT(test, message, code) do { if (!(test)) { fail((message), (code)); goto done; } } while (0)
+#define CHECK(test, message) EXPECT(test, message, GetLastError())
+    CHECK(local_acl_volume(temp) && local_acl_volume(runtime), "runtime and scratch must be on local drives with persistent ACLs");
+    owner = OpenProcess(SYNCHRONIZE, FALSE, host_pid);
+    CHECK(owner, "watch Pi process");
+    mutex = CreateMutexW(NULL, FALSE, L"Local\\PiCodemodeHaskellToolchainX");
+    CHECK(mutex, "serialize access to temporary drive X:");
+    for (;;) {
+        DWORD wait = WaitForSingleObject(mutex, 20);
+        if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) { owns_mutex = TRUE; break; }
+        CHECK(wait == WAIT_TIMEOUT, "wait for temporary drive X:");
+        if (WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES) goto done;
+    }
+    DWORD mask = GetLogicalDrives();
+    CHECK(mask, "list local drives");
+    EXPECT(!(mask & (1u << ('X' - 'A'))), "X: is in use; cannot map the prepared compiler", ERROR_ALREADY_EXISTS);
+    DWORD attrs = GetFileAttributesW(runtime);
+    EXPECT(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT),
+        "prepared runtime must be a local directory, not a reparse point", ERROR_DIRECTORY);
+    CHECK(DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM, DRIVE, runtime), "map prepared compiler");
+    mapped = TRUE;
+    CHECK(GetFileAttributesW(ghc) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(db) != INVALID_FILE_ATTRIBUTES,
+        "prepared compiler or Cabal package database is missing");
+    rc = directory_tree(DRIVE L"\\", FALSE);
+    EXPECT(rc == ERROR_SUCCESS, "prepared compiler tree contains a reparse point or an inaccessible entry", rc);
+
+    CHECK(CreateDirectoryW(root, NULL), "create sandbox root");
+    created = TRUE;
+    HRESULT hr = CreateAppContainerProfile(profile, profile, L"Pi Haskell", NULL, 0, &sid);
+    EXPECT(SUCCEEDED(hr), "create temporary AppContainer profile", (DWORD)hr);
+    CHECK(CreateDirectoryW(staged, NULL), "create read-only input directory");
+    rc = access_rule(staged, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+    EXPECT(rc == ERROR_SUCCESS, "grant input read access", rc);
+    CHECK(CreateDirectoryW(scratch, NULL), "create sandbox scratch directory");
+    rc = access_rule(scratch, sid, GRANT_ACCESS, FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD);
+    EXPECT(rc == ERROR_SUCCESS, "grant scratch write access", rc);
+    rc = low_label(scratch);
+    EXPECT(rc == ERROR_SUCCESS, "label scratch Low integrity", rc);
+    CHECK(CreateDirectoryW(module_dir, NULL) && CopyFileW(bridge, module, TRUE) && CopyFileW(input, source, TRUE) &&
+        CopyFileW(self, program, TRUE), "stage Haskell inputs and sandbox worker");
+    granted = TRUE;
+    rc = access_rule(runtime, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
+    EXPECT(rc == ERROR_SUCCESS, "grant prepared compiler read access", rc);
+
+    job = CreateJobObjectW(NULL, NULL);
+    CHECK(job, "create sandbox job");
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY |
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_TIME;
+    limits.JobMemoryLimit = (SIZE_T)2 * 1024 * 1024 * 1024;
+    limits.BasicLimitInformation.ActiveProcessLimit = 32;
+    limits.BasicLimitInformation.PerJobUserTimeLimit.QuadPart = 30LL * 10000000;
+    CHECK(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), "set sandbox job limits");
+    CHECK(duplicate_pipe(STD_INPUT_HANDLE, &pipes[0]) && duplicate_pipe(STD_OUTPUT_HANDLE, &pipes[1]) &&
+        duplicate_pipe(STD_ERROR_HANDLE, &pipes[2]), "duplicate Pi protocol pipes");
+    startup.StartupInfo.hStdInput = pipes[0];
+    startup.StartupInfo.hStdOutput = pipes[1];
+    startup.StartupInfo.hStdError = pipes[2];
+    SIZE_T bytes = 0;
+    InitializeProcThreadAttributeList(NULL, 4, 0, &bytes);
+    CHECK(bytes, "size process attribute list");
+    startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, bytes);
+    EXPECT(startup.lpAttributeList, "allocate process attribute list", ERROR_OUTOFMEMORY);
+    CHECK(InitializeProcThreadAttributeList(startup.lpAttributeList, 4, 0, &bytes), "initialize process attribute list");
+    initialized = TRUE;
+    CHECK(DeriveCapabilitySidsFromName(L"registryRead", &cap_groups, &cap_group_count, &cap_sids, &cap_count), "derive registryRead");
+    EXPECT(cap_count == 1, "expected one registryRead SID", ERROR_INVALID_DATA);
+    SID_AND_ATTRIBUTES registry = { cap_sids[0], SE_GROUP_ENABLED };
+    SECURITY_CAPABILITIES caps = { .AppContainerSid = sid, .Capabilities = &registry, .CapabilityCount = 1 };
+    DWORD opt_out = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+    CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+        &caps, sizeof(caps), NULL, NULL), "set AppContainer SID and capability");
+    CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+        &opt_out, sizeof(opt_out), NULL, NULL), "require less-privileged AppContainer");
+    CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        pipes, sizeof(pipes), NULL, NULL), "allowlist Pi protocol pipes");
+    CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+        &job, sizeof(job), NULL, NULL), "attach sandbox job at process creation");
+    static WCHAR environment[7 * (MAX_PATH + 16) + 1], command[6 * MAX_PATH + 32];
+    CHECK(private_environment(environment, scratch), "construct minimal sandbox environment");
+    EXPECT(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --worker \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
+        program, scratch, source, ghc, db) > 0, "format worker command line", ERROR_FILENAME_EXCED_RANGE);
+    if (WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES) goto done;
+    CHECK(CreateProcessW(program, command, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
+        CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, environment, staged, &startup.StartupInfo, &pi), "start LPAC worker");
+    CHECK(ResumeThread(pi.hThread) != (DWORD)-1, "resume LPAC worker");
+    HANDLE wait_for[] = {pi.hProcess, owner};
+    ULONGLONG deadline = GetTickCount64() + 120000;
+    for (;;) {
+        DWORD wait = WaitForMultipleObjects(ARRAYSIZE(wait_for), wait_for, FALSE, 20);
+        if (wait == WAIT_OBJECT_0) {
+            DWORD code;
+            CHECK(GetExitCodeProcess(pi.hProcess, &code), "read LPAC worker exit status");
+            result = (int)code;
+            break;
+        }
+        if (wait == WAIT_OBJECT_0 + 1 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES) { result = 1; break; }
+        CHECK(wait == WAIT_TIMEOUT, "wait for LPAC worker");
+        EXPECT(GetTickCount64() < deadline, "native sandbox deadline exceeded", WAIT_TIMEOUT);
+    }
+
+done:
+    drained = !pi.hProcess || (job && drain_job(job));
+    if (!drained) result = fail("Windows sandbox job did not drain", GetLastError());
+    if (job) CloseHandle(job);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (owner) CloseHandle(owner);
+    for (size_t i = 0; i < ARRAYSIZE(pipes); ++i) if (pipes[i]) CloseHandle(pipes[i]);
+    if (initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if (startup.lpAttributeList) HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
+    for (DWORD i = 0; i < cap_group_count; ++i) LocalFree(cap_groups[i]);
+    for (DWORD i = 0; i < cap_count; ++i) LocalFree(cap_sids[i]);
+    LocalFree(cap_groups);
+    LocalFree(cap_sids);
+    if (mapped && !DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM | DDD_EXACT_MATCH_ON_REMOVE | DDD_REMOVE_DEFINITION,
+            DRIVE, runtime)) result = fail("remove temporary drive mapping", GetLastError());
+    if (granted && (rc = access_rule(runtime, sid, REVOKE_ACCESS, 0)) != ERROR_SUCCESS)
+        result = fail("revoke prepared compiler read access", rc);
+    if (sid) {
+        FreeSid(sid);
+        hr = DeleteAppContainerProfile(profile);
+        if (FAILED(hr)) result = fail("delete temporary AppContainer profile", (DWORD)hr);
+    }
+    if (created && drained && (rc = directory_tree(root, TRUE)) != ERROR_SUCCESS) result = fail("remove sandbox scratch and inputs", rc);
+    if (owns_mutex) ReleaseMutex(mutex);
+    if (mutex) CloseHandle(mutex);
+    return result;
+}
+
+int wmain(int argc, WCHAR **argv) {
+    if (argc == 6 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2], argv[3], argv[4], argv[5]);
+    if (argc == 7) return launch(argv[1], argv[2], argv[3], argv[4], argv[5], wcstoul(argv[6], NULL, 10));
+    return fail("expected source, bridge, prepared runtime, compiler version, Cabal store entry, Pi PID", ERROR_INVALID_PARAMETER);
+}

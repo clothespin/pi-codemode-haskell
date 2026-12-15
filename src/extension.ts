@@ -1,12 +1,14 @@
 import { Text } from "@earendil-works/pi-tui";
-import { highlightCode, keyHint, type ExtensionAPI, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { highlightCode, keyHint, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { bridgeFor } from "./bridge.ts";
 import { DEFAULT_TIMEOUT, MAX_CONCURRENT_CALLS, runHaskell } from "./sandbox.ts";
 
 import { runtimeSelector } from './runtime.mjs';
 
+export { bridgeFor } from "./bridge.ts";
+
 const NAME = "codemode_haskell";
-const SCRIPT_TOOLS = new Set([NAME, "codemode"]);
 const description = [
   'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
   'Prefer over Bash/Python orchestration. One simple call: use the direct tool.',
@@ -19,33 +21,6 @@ const selectionRules = [
   'Use direct tools for one simple call.',
 ];
 const turnReminder = 'Use codemode_haskell for complex tool work; prefer it over Bash/Python orchestration.';
-
-export function bridgeFor(ctx: ExtensionToolContext, guidelines: (name: string) => readonly string[]) {
-  const callable = new Map(ctx.tools.filter(tool => !SCRIPT_TOOLS.has(tool.name)).map(tool => [tool.name, tool]));
-  return async (request: Record<string, unknown>, signal: AbortSignal) => {
-    if (request.op === "list") {
-      return { value: Array.from(callable.values(), ({ name, description }) => ({ name, description })) };
-    }
-    const tool = typeof request.name === "string" ? callable.get(request.name) : undefined;
-    if (request.op === "describe") {
-      return { value: tool ? {
-        name: tool.name, description: tool.description, guidelines: guidelines(tool.name),
-        inputSchema: tool.parameters, outputSchema: tool.outputSchema ?? { type: "string" },
-      } : null };
-    }
-    if (request.op !== "call") return { error: "Unknown Haskell bridge operation" };
-    if (!tool) return { error: "Tool is not callable; use listTools to discover tools" };
-    if (!request.args || typeof request.args !== "object" || Array.isArray(request.args)) {
-      return { error: "Tool arguments must be a JSON object" };
-    }
-    signal.throwIfAborted();
-    const { result, isError } = await ctx.executeTool(tool.name, request.args, { signal });
-    const text = result.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n");
-    if (tool.outputSchema && result.structuredContent !== undefined) return { value: result.structuredContent };
-    if (isError) return { error: text || `${tool.name} failed` };
-    return { value: text };
-  };
-}
 
 export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();

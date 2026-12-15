@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { launcher, sandboxArgs } from './runtime.mjs';
+import { startWindowsSandbox } from './windows-runtime.mjs';
 
 const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
@@ -17,7 +18,33 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function runHaskell(code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) {
+type SandboxLauncher = (source: string, runtime?: string) => {
+  child: ChildProcessWithoutNullStreams;
+  kill: () => void;
+};
+
+// Keep the pipe protocol and cancellation logic shared across native launchers.
+export function createHaskellRunner(startSandbox: SandboxLauncher, checkPlatform: () => void = () => {}) {
+  return (code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) =>
+    run(startSandbox, checkPlatform, code, handler, parent, timeout, runtime);
+}
+
+export const runHaskell = createHaskellRunner((source, runtime) => {
+  const args = sandboxArgs(source, runtime);
+  if (process.platform === "win32") return startWindowsSandbox(launcher, args);
+  const child = spawn(launcher, args, { cwd: dirname(source), env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  return {
+    child,
+    kill() {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    },
+  };
+}, () => {
+  if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
+});
+
+async function run(startSandbox: SandboxLauncher, checkPlatform: () => void, code: string, handler: RequestHandler,
+  parent: AbortSignal | undefined, timeout: number, runtime?: string) {
   const output: string[] = [];
   let bytes = 0;
   let truncated = false;
@@ -49,7 +76,7 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
 
   try {
     signal.throwIfAborted();
-    if (!["linux", "darwin"].includes(process.platform)) throw new Error("Haskell codemode requires Linux or macOS");
+    checkPlatform();
     if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
     dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
     const source = join(dir, "Main.hs");
@@ -57,13 +84,10 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
     signal.throwIfAborted();
 
     // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
-    const child = spawn(launcher, sandboxArgs(source, runtime), { cwd: dir, env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    const { child, kill } = startSandbox(source, runtime);
     let launchError: Error | undefined;
     child.on("error", (e) => { launchError = e; });
     const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-    const kill = () => {
-      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
-    };
     signal.addEventListener("abort", kill, { once: true });
     if (signal.aborted) kill();
     child.stdin.on("error", () => { /* An exiting script can close its input early. */ });
