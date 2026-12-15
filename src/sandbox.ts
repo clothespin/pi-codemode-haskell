@@ -49,7 +49,7 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
 
   try {
     signal.throwIfAborted();
-    if (process.platform !== "linux") throw new Error("Haskell codemode requires Linux");
+    if (!["linux", "darwin"].includes(process.platform)) throw new Error("Haskell codemode requires Linux or macOS");
     if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
     dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
     const source = join(dir, "Main.hs");
@@ -61,7 +61,9 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
     let launchError: Error | undefined;
     child.on("error", (e) => { launchError = e; });
     const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-    const kill = () => child.kill("SIGKILL");
+    const kill = () => {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    };
     signal.addEventListener("abort", kill, { once: true });
     if (signal.aborted) kill();
     child.stdin.on("error", () => { /* An exiting script can close its input early. */ });

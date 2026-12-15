@@ -1,9 +1,9 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -20,13 +20,53 @@ const runtimes = {
   },
 };
 const releaseUrl = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-1';
-export function runtimeInfo(arch = process.arch) {
+export function runtimeInfo(platform = process.platform, arch = process.arch) {
+  if (platform !== 'linux') return null;
   const info = runtimes[arch];
   return info ? { ...info, url: `${releaseUrl}/${info.file}` } : null;
 }
-export const launcher = fileURLToPath(new URL(`../native/sandbox-${process.arch}`, import.meta.url));
+export const launcher = fileURLToPath(new URL(process.platform === 'darwin' ? `../native/sandbox-darwin-${process.arch}` : `../native/sandbox-${process.arch}`, import.meta.url));
+
+let darwinCache;
+function darwinToolchain() {
+  if (darwinCache !== undefined) return darwinCache;
+  const dirs = [...new Set([...(process.env.PATH?.split(delimiter) ?? []), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'])];
+  let ghc;
+  for (const dir of dirs) { const candidate = join(dir, 'ghc'); if (existsSync(candidate)) { ghc = candidate; break; } }
+  if (!ghc) return (darwinCache = null);
+  let libdir, version;
+  try {
+    libdir = execFileSync(ghc, ['--print-libdir'], { encoding: 'utf8', timeout: 5000 }).trim();
+    version = execFileSync(ghc, ['--numeric-version'], { encoding: 'utf8', timeout: 5000 }).trim();
+  } catch { return (darwinCache = null); }
+  const stores = [process.env.CABAL_DIR && join(process.env.CABAL_DIR, 'store'), join(homedir(), '.cabal', 'store'), join(homedir(), 'Library', 'Application Support', 'cabal', 'store'), join(homedir(), '.local', 'state', 'cabal', 'store'), join(homedir(), '.local', 'share', 'cabal', 'store')].filter(Boolean);
+  let packageDb = '';
+  for (const root of stores) {
+    if (!existsSync(root)) continue;
+    let entries;
+    try { entries = readdirSync(root).filter(name => name.startsWith('ghc-')); } catch { continue; }
+    const ordered = [...entries.filter(name => name === `ghc-${version}`), ...entries.filter(name => name.startsWith(`ghc-${version}-`)), ...entries.filter(name => name !== `ghc-${version}` && !name.startsWith(`ghc-${version}-`))];
+    for (const name of ordered) {
+      const db = join(root, name, 'package.db');
+      try {
+        if (existsSync(db) && readdirSync(db).some(file => {
+          if (!file.endsWith('.conf')) return false;
+          try { return /^name:\s+aeson\s*$/m.test(readFileSync(join(db, file), 'utf8')); } catch { return false; }
+        })) { packageDb = db; break; }
+      } catch { /* Try the next package database. */ }
+    }
+    if (packageDb) break;
+  }
+  darwinCache = { ghc, libdir, packageDb };
+  return darwinCache;
+}
 
 export function sandboxArgs(source, runtime) {
+  if (process.platform === 'darwin') {
+    const tool = darwinToolchain();
+    if (!tool) throw new Error('No system GHC found. Install GHC with Aeson 2.x for macOS.');
+    return [source, bridge, tool.ghc, tool.packageDb, tool.libdir];
+  }
   return [source, bridge, runtime ? join(runtime, 'usr') : ''];
 }
 
@@ -49,7 +89,7 @@ async function check(runtime, signal) {
 
 export async function provision(cache, notify, signal, download = fetch) {
   const info = runtimeInfo();
-  if (!info) throw new Error(`No fallback runtime for ${process.arch}; install system GHC with Aeson 2.x`);
+  if (!info) throw new Error(`No bundled runtime for ${process.platform}-${process.arch}; install system GHC with Aeson 2.x`);
   const { digest, url } = info;
   const dest = join(cache, digest);
   if (existsSync(join(dest, 'usr/lib/ghc/bin/ghc'))) return dest;
@@ -74,14 +114,14 @@ export async function provision(cache, notify, signal, download = fetch) {
 }
 
 function detected() {
-  return existsSync('/usr/bin/ghc') || process.env.PATH?.split(':').some(p => existsSync(join(p, 'ghc')));
+  return ['/usr/bin/ghc', '/opt/homebrew/bin/ghc', '/usr/local/bin/ghc'].some(path => existsSync(path)) || process.env.PATH?.split(delimiter).some(p => existsSync(join(p, 'ghc')));
 }
 
 export function runtimeSelector(probeSystem = check, install = provision, hasCompiler = detected) {
   let usable = false;
   let warned = false;
   return async (notify, parent) => {
-    if (process.platform !== 'linux') throw new Error('Haskell codemode requires Linux');
+    if (!['linux', 'darwin'].includes(process.platform)) throw new Error('Haskell codemode requires Linux or macOS');
     const deadline = AbortSignal.timeout(120000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (usable) return undefined;
@@ -95,9 +135,8 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
       if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
         throw new Error(`Cannot start Haskell sandbox. Check the launcher and unprivileged user namespaces: ${reason}`);
       }
-      if (!runtimeInfo()) throw new Error(`Install system GHC with Aeson 2.x: ${reason}`);
       if (!warned && hasCompiler()) {
-        notify(`Installed GHC failed the sandbox check. Check /usr/bin/ghc, Aeson 2.x and Template Haskell. Trying fallback. ${reason.slice(0, 400)}`, 'warning');
+        notify(`Installed GHC failed the sandbox check. Check GHC, Aeson 2.x and Template Haskell. ${reason.slice(0, 400)}`, 'warning');
         warned = true;
       }
     }

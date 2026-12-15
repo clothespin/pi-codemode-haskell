@@ -184,14 +184,20 @@ main = emitJson (toJSON $(do
 
 test("scratch writes are private and mounted sources are read-only", async () => {
   const result = await runHaskell(prelude + `import System.IO.Error (tryIOError)
+import System.Directory (getTemporaryDirectory)
+import System.Info (os)
 main = do
-  writeFile \"/tmp/marker\" \"private\"
-  result <- tryIOError (appendFile \"/work/Main.hs\" \"-- forbidden\")
+  temp <- getTemporaryDirectory
+  writeFile (temp ++ "/marker") "private"
+  source <- pure (if os == "darwin" then "../Main.hs" else "Main.hs")
+  result <- tryIOError (appendFile source "-- forbidden")
   emitJson (toJSON (either (const True) (const False) result))`, unexpected);
   expect(result.error).toBeUndefined();
   expect(result.output).toEqual(['true']);
-  const next = await runHaskell(prelude + `import System.Directory (doesFileExist)
-main = doesFileExist \"/tmp/marker\" >>= emitJson . toJSON`, unexpected);
+  const next = await runHaskell(prelude + `import System.Directory (getTemporaryDirectory, doesFileExist)
+main = do
+  temp <- getTemporaryDirectory
+  doesFileExist (temp ++ "/marker") >>= emitJson . toJSON`, unexpected);
   expect(next.output).toEqual(['false']);
 });
 

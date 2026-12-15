@@ -6,7 +6,7 @@ module Pi.Codemode
 
 import Data.Aeson (Value(..), object, (.=), encode, eitherDecodeStrict')
 import qualified Data.Aeson.KeyMap as KM
-import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as LBS
 import Data.Text (Text)
 import qualified Data.Text as T
