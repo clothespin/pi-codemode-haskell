@@ -7,7 +7,7 @@ int main(int argc, char **argv) {
   const char *name = argv[argc-1];
   if (strchr(name, '/')) return 1;
   char path[512];
-  snprintf(path, sizeof path, "/usr/lib/x86_64-linux-gnu/%s", name);
+  snprintf(path, sizeof path, "/usr/lib/" TRIPLET "/%s", name);
   puts(access(path, R_OK) == 0 ? path : name);
   return 0;
 }

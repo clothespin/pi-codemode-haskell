@@ -4,10 +4,20 @@ permissions:
   contents: read
 jobs:
   runtime:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - name: Build native launcher
+        run: sh scripts/build-sandbox.sh
       - name: Build runtime inside Debian Bookworm
         run: |
           docker run --rm -v "$PWD:/project" -w /project debian:bookworm-slim bash -ec '
@@ -18,16 +28,19 @@ jobs:
       - name: Test with the isolated compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y xz-utils
+          sudo apt-get install -y xz-utils ghc libghc-aeson-dev
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bun install --ignore-scripts
+          bun test
           export PI_HASKELL_TEST_RUNTIME="$RUNNER_TEMP/runtime"
           mkdir -p "$PI_HASKELL_TEST_RUNTIME"
-          tar -xJf ghc-linux-x64.tar.xz -C "$PI_HASKELL_TEST_RUNTIME"
+          tar -xJf ghc-linux-$ARCH.tar.xz -C "$PI_HASKELL_TEST_RUNTIME"
           test -x "$PI_HASKELL_TEST_RUNTIME/usr/lib/ghc/bin/ghc"
           bun test
-          sha256sum ghc-linux-x64.tar.xz
+          sha256sum ghc-linux-$ARCH.tar.xz native/sandbox-$ARCH
       - uses: actions/upload-artifact@v4
         with:
-          name: ghc-linux-x64
-          path: ghc-linux-x64.tar.xz
+          name: ghc-linux-${{ matrix.arch }}
+          path: |
+            ghc-linux-${{ matrix.arch }}.tar.xz
+            native/sandbox-${{ matrix.arch }}
