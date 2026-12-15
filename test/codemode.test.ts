@@ -1,0 +1,163 @@
+import { expect, test } from "bun:test";
+import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import registerExtension, { bridgeFor } from "../src/extension.ts";
+import { MAX_CONCURRENT_CALLS, runHaskell } from "../src/sandbox.ts";
+
+const prelude = `{-# LANGUAGE OverloadedStrings #-}
+import Data.Aeson
+import Pi.Codemode
+`;
+
+const unexpected = async () => { throw new Error("Unexpected request"); };
+
+test("registers only codemode_haskell and leaves JavaScript codemode untouched", () => {
+  const registrations: { name: string; exposure?: string }[] = [];
+  registerExtension({
+    registerTool: (tool: { name: string; exposure?: string }) => registrations.push(tool),
+  } as unknown as ExtensionAPI);
+  expect(registrations).toHaveLength(1);
+  expect(registrations[0]).toMatchObject({ name: "codemode_haskell", exposure: "model-only" });
+});
+
+test("runs Haskell and emits filtered Unicode output", async () => {
+  const result = await runHaskell(prelude + `main = do
+  emit "λ"
+  emitJson (toJSON (filter even [1..8 :: Int]))`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(["λ", "[2,4,6,8]"]);
+});
+
+test("discovers tools, sends arguments through Pi, and handles errors", async () => {
+  const calls: unknown[] = [];
+  const ctx = {
+    tools: [
+      { name: "echo", description: "Echo", parameters: { type: "object" }, outputSchema: { type: "object" } },
+      { name: "blocked", description: "Blocked" },
+      { name: "codemode", description: "JavaScript runner" },
+      { name: "codemode_haskell", description: "Haskell runner" },
+    ],
+    async executeTool(name: string, args: unknown, options: { signal: AbortSignal }) {
+      calls.push([name, args, options.signal.aborted]);
+      return name === "echo"
+        ? { isError: false, result: { structuredContent: args, content: [] } }
+        : { isError: true, result: { content: [{ type: "text", text: "not approved" }] } };
+    },
+  } as unknown as ExtensionToolContext;
+  const result = await runHaskell(prelude + `main = do
+  listTools >>= emitJson
+  describeTool "echo" >>= emitJson
+  callTool "echo" (object ["n" .= (42 :: Int)]) >>= emitJson
+  tryTool "blocked" (object []) >>= either emit emitJson
+  tryTool "codemode" (object []) >>= either emit emitJson
+  tryTool "codemode_haskell" (object []) >>= either emit emitJson`, bridgeFor(ctx, () => ["test guideline"]));
+  expect(result.error).toBeUndefined();
+  expect(JSON.parse(result.output[0]).map((tool: {name: string}) => tool.name)).toEqual(["echo", "blocked"]);
+  expect(JSON.parse(result.output[1])).toMatchObject({ name: "echo", guidelines: ["test guideline"] });
+  expect(result.output.slice(2)).toEqual(['{"n":42}', "not approved", ...Array(2).fill("Tool is not callable; use listTools to discover tools")]);
+  expect(calls).toEqual([["echo", { n: 42 }, false], ["blocked", {}, false]]);
+});
+
+test("keeps partial output on script failure", async () => {
+  const result = await runHaskell(prelude + `main = emit "before" >> fail "boom"`, unexpected);
+  expect(result.error).toBeDefined();
+  expect(result.output).toEqual(["before"]);
+  expect(result.stderr).toContain("boom");
+});
+
+test("reports compile errors, without running any calls", async () => {
+  const result = await runHaskell(prelude + "main = undefinedName", unexpected);
+  expect(result.error).toBeDefined();
+  expect(result.stderr).toContain("undefinedName");
+});
+
+test("has neither the checkout nor inherited environment", async () => {
+  const result = await runHaskell(prelude + `import System.Directory (doesFileExist)
+import System.Environment (lookupEnv)
+main = do
+  doesFileExist ${JSON.stringify(import.meta.path)} >>= emitJson . toJSON
+  lookupEnv "USER" >>= emitJson . toJSON`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(["false", "null"]);
+});
+
+test("kills a running script at its deadline", async () => {
+  const result = await runHaskell(prelude + "main = let loop = loop in loop", unexpected, undefined, 900);
+  expect(result.error).toBe("Script deadline exceeded");
+}, 5000);
+
+test("cancellation is propagated to an in-flight call", async () => {
+  const parent = new AbortController();
+  let nested: AbortSignal | undefined;
+  const result = await runHaskell(prelude + 'main = callTool "wait" (object []) >>= emitJson', async (_req, signal) => {
+    nested = signal;
+    parent.abort();
+    return new Promise(() => {});
+  }, parent.signal, 4000);
+  expect(result.error).toBe("Cancelled");
+  expect(nested?.aborted).toBe(true);
+});
+
+test("runs independent calls concurrently, preserves input order, and sequences the dependent call", async () => {
+  let active = 0;
+  let peak = 0;
+  const finished: number[] = [];
+  const result = await runHaskell(prelude + `main = do
+  results <- concurrentlyTools [ToolCall "echo" (object ["n" .= n]) | n <- [1..6 :: Int]]
+  case results of
+    Right first : _ -> callTool "after" (object ["first" .= first]) >>= emitJson
+    _ -> fail "Expected first reply"
+  mapM_ (either emit emitJson) results`, async req => {
+    if (req.name === "after") {
+      expect(finished).toHaveLength(6);
+      expect(req.args).toEqual({ first: 1 });
+      return { value: "after" };
+    }
+    const { n } = req.args as { n: number };
+    peak = Math.max(peak, ++active);
+    await Bun.sleep(n === 1 ? 80 : 5);
+    finished.push(n);
+    active--;
+    return n === 3 ? { error: "denied" } : { value: n };
+  });
+  expect(result.error).toBeUndefined();
+  expect(peak).toBe(MAX_CONCURRENT_CALLS);
+  expect(finished[0]).not.toBe(1);
+  expect(result.output).toEqual(["after", "1", "2", "denied", "4", "5", "6"]);
+});
+
+test("cancelling a batch aborts active calls without starting queued calls", async () => {
+  const parent = new AbortController();
+  const active: AbortSignal[] = [];
+  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 8 (ToolCall "wait" (object []))) >> pure ()', async (_req, signal) => {
+    active.push(signal);
+    if (active.length === MAX_CONCURRENT_CALLS) parent.abort();
+    return new Promise(() => {});
+  }, parent.signal, 4000);
+  expect(result.error).toBe("Cancelled");
+  expect(active).toHaveLength(MAX_CONCURRENT_CALLS);
+  expect(active.every(signal => signal.aborted)).toBe(true);
+});
+
+test("charges each batch item against the request budget before dispatch", async () => {
+  let started = 0;
+  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 129 (ToolCall "wait" (object []))) >> pure ()', async () => {
+    started++;
+    return { value: null };
+  });
+  expect(result.error).toBe("Exceeded 128 tool and discovery requests");
+  expect(started).toBe(0);
+});
+
+test("accepts exactly 64 KiB of output including separators", async () => {
+  const result = await runHaskell(prelude + `import qualified Data.Text as T
+main = emit "a" >> emit (T.replicate 65534 "x")`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output.join("\n")).toHaveLength(65536);
+});
+
+test("bounds emitted output", async () => {
+  const result = await runHaskell(prelude + `import qualified Data.Text as T
+main = emit (T.replicate 70000 "x")`, unexpected);
+  expect(result.error).toBe("Haskell output exceeds 64 KiB");
+  expect(result.output.join("")).toHaveLength(65536);
+});

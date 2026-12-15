@@ -1,0 +1,87 @@
+# Haskell codemode for Pi
+
+Let Pi call several tools, process their results in Haskell, and return just the answer to the model. `codemode_haskell` runs alongside JavaScript `codemode` without replacing it.
+
+## Get started
+
+Use Linux with unprivileged user namespaces and Pi with `ctx.executeTool` (tested on 1.10.0). Install your distribution’s **bubblewrap** (with `--disable-userns`), **util-linux** (`prlimit`), **GHC** and **Aeson 2.x**. The sandbox uses `/usr/bin` and `/usr/lib`; a home-only GHCup install won't work.
+
+From this checkout, try it for one session:
+
+```sh
+pi -e ./src/extension.ts --tools +codemode_haskell
+```
+
+For a permanent install, run `pi install "$PWD"` here and restart Pi. The extension supplies its own prompt guidance.
+
+> Use codemode_haskell to read README.md and package.json concurrently and show only the first line of each.
+
+The terminal shows a highlighted source preview. Expand the tool row to see the full script.
+
+## Why Haskell? Stop at the first match
+
+Suppose Pi needs to find the output limit in this checkout. It knows three places to look, but only needs one answer. **Building a list of Haskell actions doesn't run them.** The model can describe all three reads, then choose how to run them.
+
+```haskell
+{-# LANGUAGE OverloadedStrings #-}
+import Control.Monad (msum)
+import Control.Monad.Trans.Maybe (MaybeT(..))
+import Data.Aeson
+import Data.List (find)
+import qualified Data.Text as T
+import Pi.Codemode
+
+probe :: T.Text -> MaybeT IO T.Text
+probe path = MaybeT $ do
+  emit ("Reading " <> path)
+  String src <- callTool "read" (object ["path" .= path])
+  pure $ find ("const MAX_OUTPUT =" `T.isPrefixOf`) (T.lines src)
+
+main :: IO ()
+main = do
+  let files = ["src/extension.ts", "src/sandbox.ts", "test/codemode.test.ts"]
+  match <- runMaybeT $ msum (map probe files)
+  emit (maybe "Not found" ("Found: " <>) match)
+```
+
+```text
+Reading src/extension.ts
+Reading src/sandbox.ts
+Found: const MAX_OUTPUT = 64 << 10;
+```
+
+`map probe files` describes the reads. With `MaybeT IO`, `msum` tries them in order: `Nothing` means try the next file; `Just` means stop. The third read **never starts**. A `callTool` error still stops the script; use `tryTool` if you want to handle errors separately.
+
+In JavaScript, `files.map(probe)` calls every async `probe` immediately. A `for…of` loop with `await` and `break` gives the same early exit. Haskell lets you reuse the same `msum` strategy even when each alternative is a different workflow, like checking a local index before querying a remote service.
+
+## When you need every result
+
+The `code` field takes plain Haskell source, without Markdown fences:
+
+```haskell
+{-# LANGUAGE OverloadedStrings #-}
+import Data.Aeson
+import qualified Data.Text as T
+import Pi.Codemode
+
+main :: IO ()
+main = do
+  let readPath p = ToolCall "read" (object ["path" .= (p :: String)])
+  results <- concurrentlyTools (map readPath ["README.md", "package.json"])
+  let firstLine (String s) = emit (T.takeWhile (/= '\n') s)
+      firstLine other      = emitJson other
+  mapM_ (either emit firstLine) results
+```
+
+- Discover tools with `listTools` and `describeTool name`. Keep the tools you need active. Neither codemode runner can be nested.
+- Use `callTool name args` in `do` order for dependent steps. It returns an Aeson `Value` (structured data or text). Use `tryTool` to handle failures as `Left` instead of stopping.
+- `concurrentlyTools` runs up to four independent calls at once and returns `Either Text Value` results in input order. Don't share the bridge across Haskell threads.
+- Use `emit` for text and `emitJson` for JSON. Standard input and output belong to the bridge; use stderr for diagnostics.
+
+## Isolation and limits
+
+Compilation and execution run inside bubblewrap without the checkout, home directory, host environment or network. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
+
+The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Processes are limited to 2 GiB of address space and 30 CPU seconds each; scratch space is 64 MiB.
+
+To run the tests locally, install the peer dependencies with `bun install` and run `bun test`.
