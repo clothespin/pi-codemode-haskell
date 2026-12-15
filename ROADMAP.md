@@ -6,7 +6,7 @@ Linux x86-64 and ARM64, and macOS Apple Silicon are supported. The following por
 - [x] **macOS (Apple Silicon):** Native Seatbelt launcher with ad-hoc signing and system GHC/Aeson support; validated on Apple Silicon CI. No bundled macOS runtime yet.
 - [ ] **macOS (Intel):** Reuse the Darwin launcher and test an x86-64 runtime on Intel hardware.
 - [ ] **Windows via WSL2:** Run Pi inside WSL2. Verify user namespaces, seccomp and cancellation, then document setup and kernel requirements.
-- [ ] **Native Windows:** [Server Core probe](test/windows-sandbox.md) verified basic AppContainer isolation and Job Object cleanup. Sandboxed GHC compilation is still blocked; native Windows remains unsupported.
+- [ ] **Native Windows:** [Server Core probe](test/windows-sandbox.md) verified AppContainer isolation, Job Object cleanup, and sandboxed GHC with Template Haskell in an interactive session. Session 0 and end-to-end extension support are not yet validated.
 
 ## Release criteria for every port
 

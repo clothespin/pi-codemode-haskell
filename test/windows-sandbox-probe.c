@@ -12,6 +12,26 @@
 #include <wchar.h>
 
 #define DEADLINE_MS 10000
+#define GHC_DEADLINE_MS 60000
+#define TOOLCHAIN_DRIVE L"X:"
+
+static const char th_source[] =
+    "{-# LANGUAGE TemplateHaskell #-}\n"
+    "import Language.Haskell.TH.Syntax (runIO)\n"
+    "import System.IO (IOMode(ReadMode), hGetChar, withFile)\n"
+    "import System.IO.Error (isPermissionError, tryIOError)\n"
+    "compileDenied :: Bool\n"
+    "compileDenied = $(do\n"
+    "  result <- runIO (tryIOError (withFile \"../../private.txt\" ReadMode hGetChar))\n"
+    "  case result of\n"
+    "    Left e | isPermissionError e -> [| True |]\n"
+    "    _ -> fail \"Template Haskell was not denied access to the private file\")\n"
+    "main :: IO ()\n"
+    "main = do\n"
+    "  result <- tryIOError (withFile \"../../private.txt\" ReadMode hGetChar)\n"
+    "  case result of\n"
+    "    Left e | compileDenied && isPermissionError e -> putStrLn \"th-and-runtime-ok\"\n"
+    "    _ -> fail \"Execution was not denied access to the private file\"\n";
 
 static int fail(const char *what, unsigned long code) {
     fprintf(stderr, "%s (0x%08lx)\n", what, code);
@@ -33,7 +53,7 @@ static BOOL write_file(const WCHAR *name, const char *text) {
     return ok;
 }
 
-static DWORD grant(WCHAR *file, PSID sid, DWORD rights, DWORD inheritance) {
+static DWORD update_access(WCHAR *file, PSID sid, ACCESS_MODE mode, DWORD rights, DWORD inheritance) {
     PSECURITY_DESCRIPTOR sd = NULL;
     PACL original = NULL, updated = NULL;
     DWORD error = GetNamedSecurityInfoW(file, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
@@ -41,7 +61,7 @@ static DWORD grant(WCHAR *file, PSID sid, DWORD rights, DWORD inheritance) {
     if (error == ERROR_SUCCESS) {
         EXPLICIT_ACCESSW entry = {0};
         entry.grfAccessPermissions = rights;
-        entry.grfAccessMode = GRANT_ACCESS;
+        entry.grfAccessMode = mode;
         entry.grfInheritance = inheritance;
         BuildTrusteeWithSidW(&entry.Trustee, sid);
         error = SetEntriesInAclW(1, &entry, original, &updated);
@@ -131,8 +151,34 @@ static int worker(const WCHAR *scratch) {
     return 1;
 }
 
+static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source) {
+    WCHAR command[3 * MAX_PATH + 128], executable[MAX_PATH];
+    if (!path(executable, scratch, L"smoke.exe")) return fail("Resolve smoke executable", 0);
+    STARTUPINFOW startup = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES };
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    for (int compile = 1; compile >= 0; --compile) {
+        /* The GHC library path must not rely on the sandboxed DOS volume lookup. */
+        int len = compile ? swprintf(command, ARRAYSIZE(command),
+            L"\"%ls\" -B" TOOLCHAIN_DRIVE L"\\lib -v0 -tmpdir . -odir . -hidir . -no-user-package-db -package-env - -o smoke.exe \"%ls\"",
+            ghc, source) : swprintf(command, ARRAYSIZE(command), L"\"%ls\"", executable);
+        if (len < 0) return fail("Smoke command line too long", 0);
+        PROCESS_INFORMATION pi;
+        if (!CreateProcessW(compile ? ghc : executable, command, NULL, NULL, TRUE,
+                CREATE_NO_WINDOW, NULL, scratch, &startup, &pi)) return fail("Start smoke compiler or executable", GetLastError());
+        CloseHandle(pi.hThread);
+        DWORD status = WaitForSingleObject(pi.hProcess, GHC_DEADLINE_MS), code = 0;
+        if (status == WAIT_OBJECT_0 && !GetExitCodeProcess(pi.hProcess, &code)) code = GetLastError();
+        CloseHandle(pi.hProcess);
+        if (status != WAIT_OBJECT_0 || code != 0) return fail(compile ? "GHC compile failed" : "Smoke run failed",
+            status == WAIT_OBJECT_0 ? code : status);
+    }
+    return 0;
+}
+
 static int child(WCHAR **argv) {
-    const WCHAR *scratch = argv[2], *source = argv[3], *secret = argv[4];
+    const WCHAR *scratch = argv[2], *source = argv[3], *secret = argv[4], *ghc = argv[8];
     BOOL lpac = wcscmp(argv[6], L"1") == 0;
     if (check_token()) return 1;
     if (GetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", NULL, 0) != 0)
@@ -147,10 +193,11 @@ static int child(WCHAR **argv) {
     char buf[6];
     BOOL read = ReadFile(file, buf, sizeof(buf), &received, NULL);
     CloseHandle(file);
-    if (!read || received != sizeof(buf) || memcmp(buf, "source", sizeof(buf)) != 0)
+    if (!read || received != sizeof(buf) || memcmp(buf, *ghc ? th_source : "source", sizeof(buf)) != 0)
         return fail("Wrong source contents", GetLastError());
     if (expect_denied(source, GENERIC_WRITE, "Expected staged source write denial") ||
-            expect_denied(secret, GENERIC_READ, "Expected private file read denial")) return 1;
+            expect_denied(secret, GENERIC_READ, "Expected private file read denial") ||
+            (*ghc && expect_denied(ghc, GENERIC_WRITE, "Expected compiler executable write denial"))) return 1;
     /* Prove the LPAC opt-out with a file granting access only to All Application Packages. */
     if (lpac) {
         if (expect_denied(argv[7], GENERIC_READ, "LPAC should opt out of All Application Packages access")) return 1;
@@ -174,6 +221,7 @@ static int child(WCHAR **argv) {
         puts("network: Winsock unavailable in LPAC");
     }
 
+    if (*ghc && run_ghc(ghc, scratch, source)) return 1;
     WCHAR command[2 * MAX_PATH + 32];
     if (swprintf(command, ARRAYSIZE(command), L"\"%ls\" --worker \"%ls\"", argv[0], scratch) < 0)
         return fail("Worker command line too long", 0);
@@ -189,7 +237,16 @@ static int child(WCHAR **argv) {
     return 1; /* A passing run kills the worker and child while both are still running. */
 }
 
-static int parent(BOOL lpac) {
+static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version) {
+    WCHAR ghc[MAX_PATH] = L"";
+    if (toolchain) {
+        if ((toolchain[0] < L'A' || (toolchain[0] > L'Z' && toolchain[0] < L'a') || toolchain[0] > L'z') ||
+                toolchain[1] != L':' || toolchain[2] != L'\\' || !toolchain[3] ||
+                !*version || wcsspn(version, L"0123456789.") != wcslen(version))
+            return fail("Expected an absolute toolchain directory and a numeric GHC version", 0);
+        if (swprintf(ghc, ARRAYSIZE(ghc), TOOLCHAIN_DRIVE L"\\bin\\ghc-%ls.exe", version) < 0)
+            return fail("GHC version string too long", 0);
+    }
     BYTE admin_sid[SECURITY_MAX_SID_SIZE];
     DWORD sid_bytes = sizeof(admin_sid);
     BOOL admin;
@@ -207,7 +264,7 @@ static int parent(BOOL lpac) {
                 id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]) < 0) return fail("Resolve probe paths", 0);
     /* Heap/static buffers avoid a large Windows stack frame. No caller-controlled path is rewritten. */
     static WCHAR root[MAX_PATH], staged[MAX_PATH], scratch[MAX_PATH], source[MAX_PATH];
-    static WCHAR program[MAX_PATH], secret[MAX_PATH], public_file[MAX_PATH], ready[MAX_PATH], command[6 * MAX_PATH + 32];
+    static WCHAR program[MAX_PATH], secret[MAX_PATH], public_file[MAX_PATH], ready[MAX_PATH], command[7 * MAX_PATH + 48];
     if (swprintf(root, MAX_PATH, L"%ls%ls", temp, profile) < 0 || !path(staged, root, L"staged") ||
             !path(scratch, staged, L"scratch") || !path(source, staged, L"Main.hs") ||
             !path(program, staged, L"probe.exe") || !path(secret, root, L"private.txt") ||
@@ -219,7 +276,7 @@ static int parent(BOOL lpac) {
     HANDLE job = NULL, in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL, descendant = NULL;
     PROCESS_INFORMATION pi = {0};
     STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES } };
-    BOOL initialized = FALSE, has_winsock = FALSE;
+    BOOL initialized = FALSE, has_winsock = FALSE, toolchain_granted = FALSE, drive_mapped = FALSE;
     SOCKET listener = INVALID_SOCKET;
     DWORD status;
 #define CHECK(test, what) do { if (!(test)) { fail((what), GetLastError()); goto cleanup; } } while (0)
@@ -227,20 +284,32 @@ static int parent(BOOL lpac) {
     HRESULT hr = CreateAppContainerProfile(profile, profile, L"Pi codemode feasibility probe", NULL, 0, &sid);
     REQUIRE(SUCCEEDED(hr), "Create AppContainer profile", (DWORD)hr);
     CHECK(CreateDirectoryW(staged, NULL), "Create staged directory");
-    status = grant(staged, sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
+    status = update_access(staged, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
     REQUIRE(status == ERROR_SUCCESS, "Grant read/execute access to staged files", status);
     CHECK(CreateDirectoryW(scratch, NULL), "Create scratch directory");
-    status = grant(scratch, sid, FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
+    status = update_access(scratch, sid, GRANT_ACCESS, FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
     REQUIRE(status == ERROR_SUCCESS, "Grant write access to scratch", status);
     status = allow_low_writes(scratch);
     REQUIRE(status == ERROR_SUCCESS, "Set inherited Low integrity label on scratch", status);
     CHECK(CopyFileW(self, program, TRUE), "Stage the probe executable");
-    CHECK(write_file(source, "source") && write_file(secret, "private") &&
+    if (toolchain) {
+        DWORD drives = GetLogicalDrives();
+        CHECK(drives != 0, "List allocated drives");
+        REQUIRE(!(drives & (1u << ('X' - 'A'))), "Toolchain test requires unused drive X:", ERROR_ALREADY_EXISTS);
+        CHECK(DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM, TOOLCHAIN_DRIVE, toolchain), "Map the toolchain in the caller's logon session");
+        drive_mapped = TRUE;
+        CHECK(GetFileAttributesW(ghc) != INVALID_FILE_ATTRIBUTES, "Locate the versioned GHC executable");
+        status = update_access(toolchain, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+            SUB_CONTAINERS_AND_OBJECTS_INHERIT);
+        REQUIRE(status == ERROR_SUCCESS, "Grant read/execute on the disposable toolchain", status);
+        toolchain_granted = TRUE;
+    }
+    CHECK(write_file(source, toolchain ? th_source : "source") && write_file(secret, "private") &&
         write_file(public_file, "all application packages"), "Write probe inputs");
     BYTE aap_sid[SECURITY_MAX_SID_SIZE];
     sid_bytes = sizeof(aap_sid);
     CHECK(CreateWellKnownSid(WinBuiltinAnyPackageSid, NULL, aap_sid, &sid_bytes), "Get All Application Packages SID");
-    status = grant(public_file, aap_sid, FILE_GENERIC_READ, NO_INHERITANCE);
+    status = update_access(public_file, aap_sid, GRANT_ACCESS, FILE_GENERIC_READ, NO_INHERITANCE);
     REQUIRE(status == ERROR_SUCCESS, "Grant All Application Packages read access to canary", status);
 
     WSADATA wsa;
@@ -286,8 +355,8 @@ static int parent(BOOL lpac) {
         handles, sizeof(handles), NULL, NULL), "Allowlist probe pipes");
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
         &job, sizeof(job), NULL, NULL), "Attach job at process creation");
-    REQUIRE(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\"",
-        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file) >= 0, "Child command line too long", 0);
+    REQUIRE(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\" \"%ls\"",
+        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file, ghc) >= 0, "Child command line too long", 0);
     CHECK(SetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", L"canary"), "Set host environment canary");
     /* CreateProcess needs profile variables to construct the AppContainer environment. */
     static WCHAR environment[5 * (MAX_PATH + 16) + 1];
@@ -311,10 +380,10 @@ static int parent(BOOL lpac) {
     CloseHandle(in_write); in_write = NULL;
     CHECK(ResumeThread(pi.hThread) != (DWORD)-1, "Resume AppContainer child");
 
-    char output[256] = {0};
+    char output[4096] = {0};
     DWORD used = 0;
     unsigned long worker_pid = 0;
-    ULONGLONG deadline = GetTickCount64() + DEADLINE_MS;
+    ULONGLONG deadline = GetTickCount64() + (toolchain ? GHC_DEADLINE_MS : DEADLINE_MS);
     do {
         DWORD wait = WaitForSingleObject(pi.hProcess, 20);
         CHECK(wait == WAIT_OBJECT_0 || wait == WAIT_TIMEOUT, "Wait for probe child");
@@ -340,6 +409,8 @@ static int parent(BOOL lpac) {
         fprintf(stderr, "Sandbox child output (pid %lu, worker %lu): %s\n", pi.dwProcessId, worker_pid, output);
         REQUIRE(FALSE, "Worker did not report readiness before deadline", WAIT_TIMEOUT);
     }
+    REQUIRE(!toolchain || strstr(output, "th-and-runtime-ok") != NULL,
+        "Expected the Template Haskell and runtime private-file checks to pass", 0);
     descendant = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, worker_pid);
     CHECK(descendant != NULL, "Open worker for cancellation check");
     BOOL in_job;
@@ -350,10 +421,6 @@ static int parent(BOOL lpac) {
     job = NULL;
     REQUIRE(WaitForSingleObject(pi.hProcess, DEADLINE_MS) == WAIT_OBJECT_0 &&
         WaitForSingleObject(descendant, DEADLINE_MS) == WAIT_OBJECT_0, "Process survived job closure", WAIT_TIMEOUT);
-    if (strstr(output, "network:") != NULL) puts("LPAC: Winsock could not initialize; no loopback connection attempted");
-    else puts("TCP loopback connection blocked");
-    printf("PASS (%s): token, read-only source, scratch write, private-file denial, clean environment, pipes and job tree cleanup\n",
-        lpac ? "LPAC" : "AppContainer");
     result = 0;
 
 cleanup:
@@ -372,10 +439,23 @@ cleanup:
     if (out_write) CloseHandle(out_write);
     if (listener != INVALID_SOCKET) closesocket(listener);
     if (has_winsock) WSACleanup();
+    if (drive_mapped && !DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM | DDD_EXACT_MATCH_ON_REMOVE | DDD_REMOVE_DEFINITION,
+            TOOLCHAIN_DRIVE, toolchain)) result = fail("Remove the temporary drive mapping", GetLastError());
+    if (toolchain_granted) {
+        status = update_access(toolchain, sid, REVOKE_ACCESS, 0, NO_INHERITANCE);
+        if (status != ERROR_SUCCESS) result = fail("Revoke temporary toolchain read access", status);
+    }
     if (sid) {
         FreeSid(sid);
         hr = DeleteAppContainerProfile(profile);
         if (FAILED(hr)) result = fail("Delete temporary AppContainer profile", (DWORD)hr);
+    }
+    if (toolchain) {
+        const WCHAR *names[] = { L"Main.hi", L"Main.o", L"Main.dyn_hi", L"Main.dyn_o", L"smoke.exe" };
+        for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
+            WCHAR file[MAX_PATH];
+            if (path(file, scratch, names[i])) DeleteFileW(file);
+        }
     }
     DeleteFileW(ready);
     DeleteFileW(program);
@@ -385,14 +465,22 @@ cleanup:
     RemoveDirectoryW(scratch);
     RemoveDirectoryW(staged);
     if (!RemoveDirectoryW(root)) result = fail("Delete temporary probe directory", GetLastError());
+    if (result == 0) {
+        if (toolchain) puts("PASS (GHC): Template Haskell compiled and executed; both phases denied access to the private file");
+        if (strstr(output, "network:") != NULL) puts("LPAC: Winsock could not initialize; no loopback connection attempted");
+        else puts("TCP loopback connection blocked");
+        printf("PASS (%s): token, read-only source, scratch write, private-file denial, clean environment, pipes and job tree cleanup\n",
+            lpac ? "LPAC" : "AppContainer");
+    }
     return result;
 }
 
 int wmain(int argc, WCHAR **argv) {
-    if (argc == 8 && wcscmp(argv[1], L"--child") == 0) return child(argv);
+    if (argc == 9 && wcscmp(argv[1], L"--child") == 0) return child(argv);
     if (argc == 3 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2]);
-    if (argc == 1) return parent(FALSE);
-    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE);
-    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac]\n");
+    if (argc == 1) return parent(FALSE, NULL, NULL);
+    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE, NULL, NULL);
+    if (argc == 4 && wcscmp(argv[1], L"--ghc") == 0) return parent(FALSE, argv[2], argv[3]);
+    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac | --ghc <disposable bindist directory> <version>]\n");
     return 1;
 }
