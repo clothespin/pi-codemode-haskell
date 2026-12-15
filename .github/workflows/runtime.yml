@@ -70,13 +70,19 @@ jobs:
         run: |
           brew install ghc cabal-install
           cabal update
-          cabal install --lib aeson --package-env "$RUNNER_TEMP/aeson-env"
-      - name: Build launcher
-        run: sh scripts/build-darwin-sandbox.sh
-      - name: Test
+          cabal install --lib aeson --constraint='aeson >= 2 && < 3' --package-env "$RUNNER_TEMP/aeson-env"
+      - name: Test bundled and rebuilt macOS launchers
         run: |
           bun install --ignore-scripts
-          bun test
+          launcher="native/sandbox-darwin-$ARCH"
+          for variant in bundled rebuilt; do
+            echo "Testing $variant $launcher"
+            if [ "$variant" = rebuilt ]; then sh scripts/build-darwin-sandbox.sh; fi
+            test -x "$launcher"
+            codesign --verify --strict --verbose "$launcher"
+            xcrun vtool -show-build "$launcher" | grep -E 'minos[[:space:]]+15\.0$'
+            bun test
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: sandbox-darwin-${{ matrix.arch }}

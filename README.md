@@ -8,9 +8,17 @@ Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unpriv
 
 On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
 
-On macOS, install GHC with Aeson 2.x and Template Haskell (for example with GHCup and `cabal install --lib aeson`). The extension uses that compiler with the system Command Line Tools or Xcode for linking. There is no bundled macOS runtime yet.
+On macOS, install Xcode or the Command Line Tools (`xcode-select --install`). Use GHCup or Homebrew to install GHC and Cabal, then install Aeson 2.x for that compiler. With Homebrew, run
 
-Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
+```sh
+brew install ghc cabal-install
+cabal update
+cabal install --lib aeson --constraint='aeson >= 2 && < 3'
+```
+
+On first use, Pi looks for GHC on `PATH`, then in `~/.ghcup/bin` and the standard Homebrew and system locations. It checks the matching Cabal package database and runs a sandboxed Template Haskell test. If the check fails, fix the installation and retry. macOS requires a local GHC installation.
+
+Linux setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
 Install from GitHub and restart Pi:
 
