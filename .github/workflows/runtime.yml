@@ -49,8 +49,19 @@ jobs:
   darwin-probe:
     runs-on: macos-15
     steps:
-      - run: |
-          uname -m
-          which brew ghc cabal ghcup || true
-          ls /Library/Developer/CommandLineTools/usr/bin/clang 2>/dev/null || true
-          ls /usr/include/sandbox.h /usr/lib/libsandbox.1.dylib 2>&1 || true
+      - uses: actions/checkout@v4
+      - name: Install GHC and inspect sandbox APIs
+        run: |
+          brew install ghc cabal-install
+          ghc --version; cabal --version
+          echo GHC_LIB=$(ghc --print-libdir)
+          ls "$(ghc --print-libdir)/package.conf.d" | head; touch "$(ghc --print-libdir)/package.conf.d/probe" && rm "$(ghc --print-libdir)/package.conf.d/probe" && echo writable
+          ls -l /usr/bin/sandbox-exec; xcrun --show-sdk-path
+          find "$(xcrun --show-sdk-path)" -name sandbox.h | head -1
+          nm -gU /usr/lib/system/libsystem_sandbox.dylib 2>/dev/null | grep sandbox_init | head -2 || true
+          nm -gU /usr/lib/libsandbox.1.dylib 2>/dev/null | grep sandbox_init | head -2 || true
+          python3 - <<'PY'
+          import ctypes
+          lib=ctypes.CDLL('/usr/lib/libsandbox.1.dylib')
+          print(hasattr(lib,'sandbox_init'))
+          PY
