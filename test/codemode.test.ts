@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import registerExtension, { bridgeFor } from "../src/extension.ts";
-import { MAX_CONCURRENT_CALLS, runHaskell } from "../src/sandbox.ts";
+import { MAX_CONCURRENT_CALLS, runHaskell as runWithRuntime } from "../src/sandbox.ts";
+const runHaskell: typeof runWithRuntime = (code, handler, signal, timeout) =>
+  runWithRuntime(code, handler, signal, timeout, process.env.PI_HASKELL_TEST_RUNTIME);
 
 const prelude = `{-# LANGUAGE OverloadedStrings #-}
 import Data.Aeson
@@ -153,6 +155,18 @@ test("accepts exactly 64 KiB of output including separators", async () => {
 main = emit "a" >> emit (T.replicate 65534 "x")`, unexpected);
   expect(result.error).toBeUndefined();
   expect(result.output.join("\n")).toHaveLength(65536);
+});
+
+test("Template Haskell works through the bridge", async () => {
+  const result = await runHaskell(`{-# LANGUAGE TemplateHaskell #-}
+import Data.Aeson
+import Data.Aeson.TH
+import Pi.Codemode
+data Item = Item Int
+$(deriveJSON defaultOptions ''Item)
+main = emitJson (toJSON (Item 42))`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(['42']);
 });
 
 test("bounds emitted output", async () => {

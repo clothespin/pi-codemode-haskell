@@ -3,6 +3,8 @@ import { highlightCode, keyHint, type ExtensionAPI, type ExtensionToolContext } 
 import { Type } from "typebox";
 import { DEFAULT_TIMEOUT, MAX_CONCURRENT_CALLS, runHaskell } from "./sandbox.ts";
 
+import { runtimeSelector } from './runtime.mjs';
+
 const NAME = "codemode_haskell";
 const SCRIPT_TOOLS = new Set([NAME, "codemode"]);
 const description = [
@@ -41,6 +43,7 @@ export function bridgeFor(ctx: ExtensionToolContext, guidelines: (name: string) 
 }
 
 export default function (pi: ExtensionAPI) {
+  const selectRuntime = runtimeSelector();
   const guidelines = new Map<string, readonly string[]>();
   pi.registerTool({
     name: NAME,
@@ -76,7 +79,11 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     },
     async execute(_id, { code, timeout_ms }, signal, _onUpdate, ctx) {
-      const result = await runHaskell(code, bridgeFor(ctx, name => guidelines.get(name) ?? []), signal, timeout_ms ?? DEFAULT_TIMEOUT);
+      const runtime = await selectRuntime((message: string, level: 'warning' | 'info') => {
+        if (ctx.hasUI) ctx.ui.notify(message, level);
+        else console.error(message);
+      }, signal);
+      const result = await runHaskell(code, bridgeFor(ctx, name => guidelines.get(name) ?? []), signal, timeout_ms ?? DEFAULT_TIMEOUT, runtime);
       const text = [
         `Haskell script ${result.error ? "failed" : "completed"} (${result.elapsedMs} ms)`,
         ...result.output,

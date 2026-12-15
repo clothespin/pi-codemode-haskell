@@ -2,9 +2,8 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { sandboxArgs } from './runtime.mjs';
 
-const bridge = fileURLToPath(new URL("../haskell/Pi/Codemode.hs", import.meta.url));
 const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
 const MAX_SOURCE = 128 << 10;
@@ -18,7 +17,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function runHaskell(code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT) {
+export async function runHaskell(code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) {
   const output: string[] = [];
   let bytes = 0;
   let truncated = false;
@@ -58,18 +57,7 @@ export async function runHaskell(code: string, handler: RequestHandler, parent?:
     signal.throwIfAborted();
 
     // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
-    const child = spawn("/usr/bin/bwrap", [
-      "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-      "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
-      "--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp",
-      "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
-      "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-      "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
-      "--size", "67108864", "--tmpfs", "/tmp",
-      "--ro-bind", source, "/work/Main.hs", "--ro-bind", bridge, "/work/Pi/Codemode.hs",
-      "--chdir", "/work", "--", "/usr/bin/prlimit", "--as=2147483648", "--cpu=30", "--core=0", "--",
-      "/usr/bin/runghc", "-ignore-dot-ghci", "-package-env", "-", "-package=aeson", "Main.hs",
-    ], { cwd: dir, env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn('/usr/bin/prlimit', sandboxArgs(source, runtime), { cwd: dir, env: {}, stdio: ["pipe", "pipe", "pipe"] });
     let launchError: Error | undefined;
     child.on("error", (e) => { launchError = e; });
     const closed = new Promise<number | null>((resolve) => child.once("close", resolve));

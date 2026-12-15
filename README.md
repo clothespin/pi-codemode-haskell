@@ -4,7 +4,11 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 ## Get started
 
-Use Linux with unprivileged user namespaces and Pi with `ctx.executeTool` (tested on 1.10.0). Install your distribution’s **bubblewrap** (with `--disable-userns`), **util-linux** (`prlimit`), **GHC** and **Aeson 2.x**. The sandbox uses `/usr/bin` and `/usr/lib`; a home-only GHCup install won't work.
+Use Linux with unprivileged user namespaces, Pi with `ctx.executeTool`, **bubblewrap** (`--disable-userns`) and **util-linux** (`prlimit`).
+
+Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails on Linux x86-64, setup tries a verified 35 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other architectures need system GHC.
+
+Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
 Install from GitHub and restart Pi:
 

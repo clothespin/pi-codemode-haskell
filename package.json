@@ -8,5 +8,5 @@
   "files": ["src", "haskell"],
   "pi": { "extensions": ["./src/extension.ts"] },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*", "typebox": "*" },
-  "scripts": { "test": "bun test" }
+  "scripts": { "test": "bun test", "postinstall": "node src/install.mjs" }
 }

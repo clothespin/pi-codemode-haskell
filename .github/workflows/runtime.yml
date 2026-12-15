@@ -1,0 +1,28 @@
+name: Check fallback runtime
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Build runtime inside Debian Bookworm
+        run: |
+          docker run --rm -v "$PWD:/project" -w /project debian:bookworm-slim bash -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends ghc libghc-aeson-dev strace xz-utils
+            bash scripts/build-runtime.sh
+          '
+      - name: Test with the isolated compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap xz-utils
+          bun install --ignore-scripts
+          export PI_HASKELL_TEST_RUNTIME="$RUNNER_TEMP/runtime"
+          mkdir -p "$PI_HASKELL_TEST_RUNTIME"
+          tar -xJf ghc-linux-x64.tar.xz -C "$PI_HASKELL_TEST_RUNTIME"
+          test -x "$PI_HASKELL_TEST_RUNTIME/usr/lib/ghc/bin/ghc"
+          bun test
+          sha256sum ghc-linux-x64.tar.xz
