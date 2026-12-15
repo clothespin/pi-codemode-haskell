@@ -78,6 +78,8 @@ jobs:
       - name: Test
         run: |
           bun install --ignore-scripts
+          find "$HOME" -maxdepth 7 -name package.db -print 2>/dev/null || true
+          find "$HOME" -maxdepth 6 -name 'ghc-*' -type d -print 2>/dev/null |head -20 || true
           bun -e 'import {runHaskell} from "./src/sandbox.ts"; console.log(await runHaskell("import Pi.Codemode\nmain = emit \"ok\"", async () => ({})));' || true
           bun test
       - uses: actions/upload-artifact@v4

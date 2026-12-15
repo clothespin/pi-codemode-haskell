@@ -61,6 +61,7 @@ static void allow_read(char *buf, size_t cap, size_t *len, const char *path, int
 }
 
 static void allow_ancestors(char *buf, size_t cap, size_t *len, const char *path) {
+    if (!path || !*path) return;
     char tmp[PATH_MAX];
     strncpy(tmp, path, sizeof tmp - 1); tmp[sizeof tmp - 1] = 0;
     for (char *p = tmp + 1; *p; p++) {
