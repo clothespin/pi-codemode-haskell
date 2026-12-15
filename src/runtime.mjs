@@ -79,7 +79,7 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
       if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
         throw new Error(`Cannot start Haskell sandbox. Check the launcher and unprivileged user namespaces: ${reason}`);
       }
-      if (process.arch !== 'x64') throw new Error(`Install system GHC with Aeson 2.x: ${reason}`);
+      if (!['x64', 'arm64'].includes(process.arch)) throw new Error(`Install system GHC with Aeson 2.x: ${reason}`);
       if (!warned && hasCompiler()) {
         notify(`Installed GHC failed the sandbox check. Check /usr/bin/ghc, Aeson 2.x and Template Haskell. Trying fallback. ${reason.slice(0, 400)}`, 'warning');
         warned = true;
