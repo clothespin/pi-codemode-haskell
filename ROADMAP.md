@@ -1,8 +1,8 @@
 # Platform roadmap
 
-Linux x86-64 is the supported target today. The following ports are planned for later updates, in roughly this order.
+Linux x86-64 and ARM64 are supported. The following ports are planned for later updates, in roughly this order.
 
-- [ ] **Linux ARM64:** Build the static launcher and GHC fallback for AArch64. Test both on native ARM64 runners.
+- [x] **Linux ARM64:** Static launcher and GHC fallback for AArch64, tested on native ARM64 and x86-64 runners.
 - [ ] **macOS (Apple Silicon):** Evaluate supported sandbox APIs for isolating GHC and its subprocesses. Validate resource limits, signing and notarization.
 - [ ] **macOS (Intel):** Reuse the Darwin launcher and test an x86-64 runtime on Intel hardware.
 - [ ] **Windows via WSL2:** Run Pi inside WSL2. Verify user namespaces, seccomp and cancellation, then document setup and kernel requirements.

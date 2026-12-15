@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { provision, runtimeSelector } from '../src/runtime.mjs';
+import { provision, runtimeInfo, runtimeSelector } from '../src/runtime.mjs';
 
 test('working system GHC avoids downloads', async () => {
   const select = runtimeSelector(async () => {}, async () => { throw Error('unexpected download'); });
@@ -34,4 +34,14 @@ test('bad checksum is rejected before extraction and leaves no cache entry', asy
     await expect(provision(cache, () => {}, undefined, async () => new Response('bad'))).rejects.toThrow('checksum');
     expect(await readdir(cache)).toEqual([]);
   } finally { await rm(cache, { recursive: true }); }
+});
+
+test('uses a verified runtime asset for each supported architecture', () => {
+  for (const arch of ['x64', 'arm64']) {
+    const info = runtimeInfo(arch);
+    expect(info.file).toBe(`ghc-linux-${arch}.tar.xz`);
+    expect(info.url).toEndWith(`/runtime-9.0.2-1/${info.file}`);
+    expect(info.digest).toMatch(/^[a-f0-9]{64}$/);
+  }
+  expect(runtimeInfo('riscv64')).toBeNull();
 });

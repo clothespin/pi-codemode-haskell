@@ -4,9 +4,9 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 ## Get started
 
-Use Pi with `ctx.executeTool` on Linux x86-64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled). The extension includes a static sandbox launcher; no bubblewrap or prlimit installation is needed.
+Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled). The extension includes a static sandbox launcher; no bubblewrap or prlimit installation is needed.
 
-Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails on Linux x86-64, setup tries a verified 35 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other architectures require a matching native launcher and system GHC.
+Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other architectures require a matching native launcher and system GHC.
 
 Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
