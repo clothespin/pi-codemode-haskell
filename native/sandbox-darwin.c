@@ -66,11 +66,11 @@ static void allow_ancestors(char *buf, size_t cap, size_t *len, const char *path
     for (char *p = tmp + 1; *p; p++) {
         if (*p == '/') {
             *p = 0;
-            quoted_append(buf, cap, len, "(allow file-read-metadata (literal ", tmp, "))\n");
+            quoted_append(buf, cap, len, "(allow file-read-metadata (literal ", tmp, "\"))\n");
             *p = '/';
         }
     }
-    quoted_append(buf, cap, len, "(allow file-read-metadata (literal ", tmp, "))\n");
+    quoted_append(buf, cap, len, "(allow file-read-metadata (literal ", tmp, "\"))\n");
 }
 
 static void limit(int resource, rlim_t value) {
