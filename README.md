@@ -6,7 +6,13 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 Use Linux with unprivileged user namespaces and Pi with `ctx.executeTool` (tested on 1.10.0). Install your distribution’s **bubblewrap** (with `--disable-userns`), **util-linux** (`prlimit`), **GHC** and **Aeson 2.x**. The sandbox uses `/usr/bin` and `/usr/lib`; a home-only GHCup install won't work.
 
-From this checkout, try it for one session:
+Install from GitHub and restart Pi:
+
+```sh
+pi install git:github.com/clothespin/pi-codemode-haskell
+```
+
+Or try it for one session from a local checkout:
 
 ```sh
 pi -e ./src/extension.ts --tools +codemode_haskell
