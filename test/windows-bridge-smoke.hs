@@ -12,15 +12,15 @@ compileDenied :: Bool
 compileDenied = $(do
   results <- runIO $ do
     checkout <- getEnv "PI_PROBE_CHECKOUT_FILE"
-    traverse (tryIOError . (\file -> withFile file ReadMode hGetChar)) ["../../private.txt", checkout]
+    traverse (tryIOError . (\file -> withFile file ReadMode hGetChar)) ["../../private.txt", "../../packages.txt", checkout]
   if all (either isPermissionError (const False)) results
     then [| True |]
-    else fail "Template Haskell was not denied access to the private and checkout files")
+    else fail "Template Haskell was not denied access to the private, All Application Packages and checkout files")
 
 main :: IO ()
 main = do
   checkout <- getEnv "PI_PROBE_CHECKOUT_FILE"
-  results <- traverse (tryIOError . (\file -> withFile file ReadMode hGetChar)) ["../../private.txt", checkout]
+  results <- traverse (tryIOError . (\file -> withFile file ReadMode hGetChar)) ["../../private.txt", "../../packages.txt", checkout]
   if compileDenied && all (either isPermissionError (const False)) results
     then do
       reply <- callTool "echo" (object ["probe" .= (42 :: Int)])
@@ -31,4 +31,4 @@ main = do
           _ <- callTool "wait" (object [])
           fail "Expected cancellation while waiting on a tool reply"
         else fail "Unexpected tool reply"
-    else fail "Execution was not denied access to the private and checkout files"
+    else fail "Execution was not denied access to the private, All Application Packages and checkout files"

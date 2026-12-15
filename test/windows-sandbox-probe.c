@@ -142,6 +142,20 @@ static int check_token(void) {
     return container ? 0 : fail("Expected an AppContainer token", 0);
 }
 
+static int check_private_registry(void) {
+    WCHAR key[MAX_PATH];
+    DWORD len = GetEnvironmentVariableW(L"PI_PROBE_PRIVATE_REGISTRY", key, ARRAYSIZE(key));
+    if (!len && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return 0;
+    if (!len || len >= ARRAYSIZE(key)) return fail("Read registry canary path", GetLastError());
+    HKEY handle;
+    LSTATUS rc = RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE, &handle);
+    if (rc == ERROR_SUCCESS) {
+        RegCloseKey(handle);
+        return fail("Private user registry key was readable", 0);
+    }
+    return rc == ERROR_ACCESS_DENIED || rc == ERROR_FILE_NOT_FOUND ? 0 : fail("Check private user registry denial", rc);
+}
+
 static int worker(const WCHAR *scratch) {
     if (check_token()) return 1;
     WCHAR ready[MAX_PATH];
@@ -151,7 +165,7 @@ static int worker(const WCHAR *scratch) {
     return 1;
 }
 
-static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source, const WCHAR *package_db) {
+static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source, const WCHAR *package_db, BOOL report_pid) {
     WCHAR command[4 * MAX_PATH + 192], executable[MAX_PATH], packages[MAX_PATH + 48] = L"";
     if (!path(executable, scratch, L"smoke.exe")) return fail("Resolve smoke executable", 0);
     if (*package_db && swprintf(packages, ARRAYSIZE(packages), L"-i.. -package-db \"%ls\" -package aeson", package_db) < 0)
@@ -170,7 +184,7 @@ static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source, 
         if (!CreateProcessW(compile ? ghc : executable, command, NULL, NULL, TRUE,
                 CREATE_NO_WINDOW, NULL, scratch, &startup, &pi)) return fail("Start smoke compiler or executable", GetLastError());
         CloseHandle(pi.hThread);
-        if (!compile && *package_db) {
+        if (!compile && report_pid) {
             printf("worker:%lu\n", pi.dwProcessId);
             fflush(stdout);
         }
@@ -186,7 +200,7 @@ static int run_ghc(const WCHAR *ghc, const WCHAR *scratch, const WCHAR *source, 
 static int child(WCHAR **argv) {
     const WCHAR *scratch = argv[2], *source = argv[3], *secret = argv[4], *ghc = argv[8], *package_db = argv[9];
     BOOL lpac = wcscmp(argv[6], L"1") == 0;
-    if (check_token()) return 1;
+    if (check_token() || check_private_registry()) return 1;
     if (GetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", NULL, 0) != 0)
         return fail("Child inherited the host environment", 0);
     char input[2];
@@ -227,7 +241,7 @@ static int child(WCHAR **argv) {
         puts("network: Winsock unavailable in LPAC");
     }
 
-    if (*ghc && run_ghc(ghc, scratch, source, package_db)) return 1;
+    if (*ghc && run_ghc(ghc, scratch, source, package_db, *package_db != 0)) return 1;
     if (*package_db) return fail("Expected the bridge job to be cancelled while the script awaited a reply", 0);
     WCHAR command[2 * MAX_PATH + 32];
     if (swprintf(command, ARRAYSIZE(command), L"\"%ls\" --worker \"%ls\"", argv[0], scratch) < 0)
@@ -244,7 +258,83 @@ static int child(WCHAR **argv) {
     return 1; /* A passing run kills the worker and child while both are still running. */
 }
 
-static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR *store_entry, const WCHAR *checkout) {
+/* Only called after the job has stopped. Never descend into an NTFS reparse point. */
+static DWORD remove_scratch(const WCHAR *dir) {
+    DWORD attrs = GetFileAttributesW(dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD rc = GetLastError();
+        return rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : rc;
+    }
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        return RemoveDirectoryW(dir) ? ERROR_SUCCESS : GetLastError();
+    WCHAR name[MAX_PATH];
+    if (!path(name, dir, L"*")) return ERROR_FILENAME_EXCED_RANGE;
+    WIN32_FIND_DATAW item;
+    HANDLE search = FindFirstFileW(name, &item);
+    if (search == INVALID_HANDLE_VALUE) {
+        DWORD rc = GetLastError();
+        if (rc != ERROR_FILE_NOT_FOUND) return rc;
+    } else {
+        DWORD rc = ERROR_SUCCESS;
+        do {
+            if (wcscmp(item.cFileName, L".") == 0 || wcscmp(item.cFileName, L"..") == 0) continue;
+            if (!path(name, dir, item.cFileName)) { rc = ERROR_FILENAME_EXCED_RANGE; break; }
+            if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) rc = remove_scratch(name);
+            else if (!DeleteFileW(name)) rc = GetLastError();
+            if (rc != ERROR_SUCCESS) break;
+        } while (FindNextFileW(search, &item));
+        if (rc == ERROR_SUCCESS && GetLastError() != ERROR_NO_MORE_FILES) rc = GetLastError();
+        FindClose(search);
+        if (rc != ERROR_SUCCESS) return rc;
+    }
+    return RemoveDirectoryW(dir) ? ERROR_SUCCESS : GetLastError();
+}
+
+static BOOL duplicate_pipe(DWORD id, HANDLE *out) {
+    HANDLE source = GetStdHandle(id), self = GetCurrentProcess();
+    if (GetFileType(source) != FILE_TYPE_PIPE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return DuplicateHandle(self, source, self, out, 0, TRUE, DUPLICATE_SAME_ACCESS);
+}
+
+static int finish_job(HANDLE job, BOOL cancelled, DWORD code, BOOL *drained) {
+    if (!TerminateJobObject(job, cancelled ? ERROR_CANCELLED : 1)) return fail("Terminate the sandbox job", GetLastError());
+    ULONGLONG deadline = GetTickCount64() + DEADLINE_MS;
+    do {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
+        if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), NULL))
+            return fail("Check job cleanup", GetLastError());
+        if (!info.ActiveProcesses) {
+            *drained = TRUE;
+            if (cancelled) fputs("Windows sandbox job drained after cancellation\n", stderr);
+            return (int)code;
+        }
+        Sleep(20);
+    } while (GetTickCount64() < deadline);
+    return fail("Sandbox job left processes running", WAIT_TIMEOUT);
+}
+
+static int wait_for_host(HANDLE job, HANDLE child, HANDLE owner, const WCHAR *cancel, BOOL *drained) {
+    HANDLE watched[] = { child, owner };
+    ULONGLONG deadline = GetTickCount64() + 120000;
+    for (;;) {
+        DWORD wait = WaitForMultipleObjects(ARRAYSIZE(watched), watched, FALSE, 20);
+        if (wait == WAIT_OBJECT_0) {
+            DWORD code;
+            if (!GetExitCodeProcess(child, &code)) return fail("Get sandbox exit code", GetLastError());
+            return finish_job(job, FALSE, code, drained);
+        }
+        if (wait != WAIT_TIMEOUT && wait != WAIT_OBJECT_0 + 1) return fail("Wait for sandbox or host", GetLastError());
+        if (wait == WAIT_OBJECT_0 + 1 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES)
+            return finish_job(job, TRUE, 0, drained);
+        if (GetTickCount64() >= deadline) return finish_job(job, TRUE, WAIT_TIMEOUT, drained);
+    }
+}
+
+static int parent(BOOL lpac, BOOL registry_read, WCHAR *toolchain, const WCHAR *version, const WCHAR *store_entry, const WCHAR *checkout,
+    const WCHAR *host_source, DWORD host_pid) {
+    WCHAR cancel[MAX_PATH];
+    if (host_source && (host_pid == 0 || swprintf(cancel, ARRAYSIZE(cancel), L"%ls.cancel", host_source) < 0))
+        return fail("Invalid host process or cancellation path", 0);
     WCHAR ghc[MAX_PATH] = L"", package_db[MAX_PATH] = L"";
     static WCHAR fixture[MAX_PATH], bridge_in[MAX_PATH], bridge_dir[MAX_PATH], bridge_out[MAX_PATH];
     if (toolchain) {
@@ -295,17 +385,30 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
     if (!CreateDirectoryW(root, NULL)) return fail("Create unique probe root", GetLastError());
 
     int result = 1;
-    PSID sid = NULL;
+    PSID sid = NULL, *cap_groups = NULL, *cap_sids = NULL;
+    DWORD cap_group_count = 0, cap_count = 0;
     HANDLE job = NULL, in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL, descendant = NULL;
+    HANDLE owner = NULL, err_write = NULL;
     PROCESS_INFORMATION pi = {0};
     STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES } };
-    BOOL initialized = FALSE, has_winsock = FALSE, toolchain_granted = FALSE, drive_mapped = FALSE;
+    BOOL initialized = FALSE, has_winsock = FALSE, toolchain_granted = FALSE, drive_mapped = FALSE, registry_created = FALSE;
+    BOOL job_drained = FALSE;
+    WCHAR private_key[96];
     SOCKET listener = INVALID_SOCKET;
     DWORD status;
 #define CHECK(test, what) do { if (!(test)) { fail((what), GetLastError()); goto cleanup; } } while (0)
 #define REQUIRE(test, what, code) do { if (!(test)) { fail((what), (code)); goto cleanup; } } while (0)
     HRESULT hr = CreateAppContainerProfile(profile, profile, L"Pi codemode feasibility probe", NULL, 0, &sid);
     REQUIRE(SUCCEEDED(hr), "Create AppContainer profile", (DWORD)hr);
+    if (registry_read) {
+        HKEY key;
+        REQUIRE(swprintf(private_key, ARRAYSIZE(private_key), L"Software\\%ls", profile) > 0, "Name registry canary", 0);
+        status = RegCreateKeyExW(HKEY_CURRENT_USER, private_key, 0, NULL, REG_OPTION_VOLATILE,
+            KEY_QUERY_VALUE, NULL, &key, NULL);
+        REQUIRE(status == ERROR_SUCCESS, "Create private user registry canary", status);
+        registry_created = TRUE;
+        RegCloseKey(key);
+    }
     CHECK(CreateDirectoryW(staged, NULL), "Create staged directory");
     status = update_access(staged, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
     REQUIRE(status == ERROR_SUCCESS, "Grant read/execute access to staged files", status);
@@ -330,7 +433,7 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
     if (checkout) {
         CHECK(GetFileAttributesW(package_db) != INVALID_FILE_ATTRIBUTES, "Locate the Aeson package database");
         CHECK(CreateDirectoryW(bridge_dir, NULL) && CopyFileW(bridge_in, bridge_out, TRUE) &&
-            CopyFileW(fixture, source, TRUE), "Stage the repository's bridge and test fixture read-only");
+            CopyFileW(host_source ? host_source : fixture, source, TRUE), "Stage the repository's bridge and run source read-only");
     } else {
         CHECK(write_file(source, toolchain ? th_source : "source"), "Write probe source");
     }
@@ -341,31 +444,48 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
     status = update_access(public_file, aap_sid, GRANT_ACCESS, FILE_GENERIC_READ, NO_INHERITANCE);
     REQUIRE(status == ERROR_SUCCESS, "Grant All Application Packages read access to canary", status);
 
-    WSADATA wsa;
-    status = WSAStartup(MAKEWORD(2, 2), &wsa);
-    REQUIRE(status == 0, "Initialize Winsock in parent", status);
-    has_winsock = TRUE;
-    listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    REQUIRE(listener != INVALID_SOCKET, "Create loopback listener", (unsigned long)WSAGetLastError());
     struct sockaddr_in addr = { .sin_family = AF_INET };
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int size = sizeof(addr);
-    REQUIRE(bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(listener, 2) == 0 &&
-        getsockname(listener, (struct sockaddr *)&addr, &size) == 0, "Bind loopback listener", (unsigned long)WSAGetLastError());
-    status = connect_loopback(addr.sin_port);
-    REQUIRE(status == 0, "Unrestricted loopback positive control", status);
+    if (host_source) {
+        owner = OpenProcess(SYNCHRONIZE, FALSE, host_pid);
+        CHECK(owner != NULL, "Watch the JavaScript host process");
+    } else {
+        WSADATA wsa;
+        status = WSAStartup(MAKEWORD(2, 2), &wsa);
+        REQUIRE(status == 0, "Initialize Winsock in parent", status);
+        has_winsock = TRUE;
+        listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        REQUIRE(listener != INVALID_SOCKET, "Create loopback listener", (unsigned long)WSAGetLastError());
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int size = sizeof(addr);
+        REQUIRE(bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(listener, 2) == 0 &&
+            getsockname(listener, (struct sockaddr *)&addr, &size) == 0, "Bind loopback listener", (unsigned long)WSAGetLastError());
+        status = connect_loopback(addr.sin_port);
+        REQUIRE(status == 0, "Unrestricted loopback positive control", status);
+    }
 
     job = CreateJobObjectW(NULL, NULL);
     CHECK(job != NULL, "Create job");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (host_source) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_TIME;
+        limits.JobMemoryLimit = (SIZE_T)2 * 1024 * 1024 * 1024;
+        limits.BasicLimitInformation.ActiveProcessLimit = 32;
+        limits.BasicLimitInformation.PerJobUserTimeLimit.QuadPart = 30LL * 10000000;
+    }
     CHECK(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)), "Set job limits");
-    SECURITY_ATTRIBUTES inheritable = { sizeof(inheritable), NULL, TRUE };
-    CHECK(CreatePipe(&in_read, &in_write, &inheritable, 0) &&
-        CreatePipe(&out_read, &out_write, &inheritable, 0), "Create probe pipes");
-    HANDLE handles[] = { in_read, out_write };
+    if (host_source) {
+        CHECK(duplicate_pipe(STD_INPUT_HANDLE, &in_read) && duplicate_pipe(STD_OUTPUT_HANDLE, &out_write) &&
+            duplicate_pipe(STD_ERROR_HANDLE, &err_write), "Duplicate the host pipes");
+    } else {
+        SECURITY_ATTRIBUTES inheritable = { sizeof(inheritable), NULL, TRUE };
+        CHECK(CreatePipe(&in_read, &in_write, &inheritable, 0) &&
+            CreatePipe(&out_read, &out_write, &inheritable, 0), "Create probe pipes");
+    }
+    HANDLE handles[] = { in_read, out_write, err_write };
     startup.StartupInfo.hStdInput = in_read;
-    startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = out_write;
+    startup.StartupInfo.hStdOutput = out_write;
+    startup.StartupInfo.hStdError = host_source ? err_write : out_write;
     SIZE_T bytes = 0;
     DWORD count = lpac ? 4 : 3;
     InitializeProcThreadAttributeList(NULL, count, 0, &bytes);
@@ -375,21 +495,34 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
     CHECK(InitializeProcThreadAttributeList(startup.lpAttributeList, count, 0, &bytes), "Initialize process attributes");
     initialized = TRUE;
     SECURITY_CAPABILITIES caps = { .AppContainerSid = sid };
+    SID_AND_ATTRIBUTES registry_cap = {0};
+    if (registry_read) {
+        /* Required for CreateProcess inside LPAC; do not add network capabilities. */
+        CHECK(DeriveCapabilitySidsFromName(L"registryRead", &cap_groups, &cap_group_count, &cap_sids, &cap_count),
+            "Derive registryRead capability");
+        REQUIRE(cap_count == 1, "Expected one registryRead capability SID", 0);
+        registry_cap.Sid = cap_sids[0];
+        registry_cap.Attributes = SE_GROUP_ENABLED;
+        caps.Capabilities = &registry_cap;
+        caps.CapabilityCount = 1;
+    }
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
         &caps, sizeof(caps), NULL, NULL), "Set AppContainer token attributes");
     DWORD policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
     if (lpac) CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
         &policy, sizeof(policy), NULL, NULL), "Set less-privileged AppContainer policy");
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        handles, sizeof(handles), NULL, NULL), "Allowlist probe pipes");
+        handles, (host_source ? 3 : 2) * sizeof(handles[0]), NULL, NULL), "Allowlist sandbox pipes");
     CHECK(UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
         &job, sizeof(job), NULL, NULL), "Attach job at process creation");
-    REQUIRE(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\" \"%ls\" \"%ls\"",
-        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file, ghc, package_db) >= 0,
-        "Child command line too long", 0);
+    int command_len = host_source ? swprintf(command, ARRAYSIZE(command), L"\"%ls\" --host-child \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
+        program, scratch, source, ghc, package_db) : swprintf(command, ARRAYSIZE(command),
+        L"\"%ls\" --child \"%ls\" \"%ls\" \"%ls\" %u %d \"%ls\" \"%ls\" \"%ls\"",
+        program, scratch, source, secret, (unsigned)ntohs(addr.sin_port), lpac, public_file, ghc, package_db);
+    REQUIRE(command_len >= 0, "Child command line too long", 0);
     CHECK(SetEnvironmentVariableW(L"PI_WINDOWS_PROBE_SECRET", L"canary"), "Set host environment canary");
     /* CreateProcess needs profile variables to construct the AppContainer environment. */
-    static WCHAR environment[6 * (MAX_PATH + 32) + 1];
+    static WCHAR environment[7 * (MAX_PATH + 32) + 1];
     const WCHAR *names[] = { L"APPDATA", L"LOCALAPPDATA", L"SystemRoot", L"USERPROFILE", L"WINDIR" };
     WCHAR *next = environment;
     for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
@@ -399,10 +532,17 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
         len = GetEnvironmentVariableW(names[i], next, MAX_PATH);
         CHECK(len != 0 && len < MAX_PATH, "Read Windows environment prerequisite");
         next += len + 1;
-        if (checkout && i == 1) {
-            int extra = swprintf(next, MAX_PATH + 32, L"PI_PROBE_CHECKOUT_FILE=%ls", fixture);
-            REQUIRE(extra > 0, "Set checkout fixture path", 0);
-            next += extra + 1;
+        if (i == 1) {
+            if (checkout) {
+                int extra = swprintf(next, MAX_PATH + 32, L"PI_PROBE_CHECKOUT_FILE=%ls", fixture);
+                REQUIRE(extra > 0, "Set checkout fixture path", 0);
+                next += extra + 1;
+            }
+            if (registry_created) {
+                int extra = swprintf(next, MAX_PATH + 32, L"PI_PROBE_PRIVATE_REGISTRY=%ls", private_key);
+                REQUIRE(extra > 0, "Set private registry key path", 0);
+                next += extra + 1;
+            }
         }
     }
     CHECK(CreateProcessW(program, command, NULL, NULL, TRUE,
@@ -410,6 +550,12 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
         environment, staged, &startup.StartupInfo, &pi), "Create AppContainer child");
     CloseHandle(in_read); in_read = NULL;
     CloseHandle(out_write); out_write = NULL;
+    if (host_source) {
+        CloseHandle(err_write); err_write = NULL;
+        CHECK(ResumeThread(pi.hThread) != (DWORD)-1, "Resume AppContainer child");
+        result = wait_for_host(job, pi.hProcess, owner, cancel, &job_drained);
+        goto cleanup;
+    }
     DWORD written;
     CHECK(WriteFile(in_write, "ok", 2, &written, NULL) && written == 2, "Write test input to child stdin");
     if (!checkout) { CloseHandle(in_write); in_write = NULL; }
@@ -474,6 +620,8 @@ static int parent(BOOL lpac, WCHAR *toolchain, const WCHAR *version, const WCHAR
 
 cleanup:
     if (job) {
+        if (host_source && pi.hProcess && !job_drained && finish_job(job, FALSE, 0, &job_drained) != 0)
+            result = 1;
         /* Let kernel job closure kill the hierarchy, including on the error path. */
         CloseHandle(job);
     }
@@ -486,8 +634,14 @@ cleanup:
     if (in_write) CloseHandle(in_write);
     if (out_read) CloseHandle(out_read);
     if (out_write) CloseHandle(out_write);
+    if (err_write) CloseHandle(err_write);
+    if (owner) CloseHandle(owner);
     if (listener != INVALID_SOCKET) closesocket(listener);
     if (has_winsock) WSACleanup();
+    for (DWORD i = 0; i < cap_group_count; ++i) LocalFree(cap_groups[i]);
+    for (DWORD i = 0; i < cap_count; ++i) LocalFree(cap_sids[i]);
+    LocalFree(cap_groups);
+    LocalFree(cap_sids);
     if (drive_mapped && !DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM | DDD_EXACT_MATCH_ON_REMOVE | DDD_REMOVE_DEFINITION,
             TOOLCHAIN_DRIVE, toolchain)) result = fail("Remove the temporary drive mapping", GetLastError());
     if (toolchain_granted) {
@@ -499,7 +653,13 @@ cleanup:
         hr = DeleteAppContainerProfile(profile);
         if (FAILED(hr)) result = fail("Delete temporary AppContainer profile", (DWORD)hr);
     }
-    if (toolchain) {
+    if (host_source) {
+        if (pi.hProcess && !job_drained) result = fail("Windows scratch cleanup skipped: job not drained", WAIT_TIMEOUT);
+        else {
+            status = remove_scratch(scratch);
+            if (status != ERROR_SUCCESS) result = fail("Windows scratch cleanup", status);
+        }
+    } else if (toolchain) {
         const WCHAR *names[] = { L"Main.hi", L"Main.o", L"Main.dyn_hi", L"Main.dyn_o", L"smoke.exe",
             L"Pi\\Codemode.hi", L"Pi\\Codemode.o", L"Pi\\Codemode.dyn_hi", L"Pi\\Codemode.dyn_o" };
         for (size_t i = 0; i < ARRAYSIZE(names); ++i) {
@@ -507,21 +667,27 @@ cleanup:
             if (path(file, scratch, names[i])) DeleteFileW(file);
         }
     }
+    if (registry_created) {
+        status = RegDeleteKeyW(HKEY_CURRENT_USER, private_key);
+        if (status != ERROR_SUCCESS) result = fail("Delete private user registry canary", status);
+    }
     DeleteFileW(ready);
     DeleteFileW(program);
     DeleteFileW(source);
     DeleteFileW(secret);
     DeleteFileW(public_file);
     if (checkout) {
-        WCHAR compiled_dir[MAX_PATH];
-        if (path(compiled_dir, scratch, L"Pi")) RemoveDirectoryW(compiled_dir);
+        if (!host_source) {
+            WCHAR compiled_dir[MAX_PATH];
+            if (path(compiled_dir, scratch, L"Pi")) RemoveDirectoryW(compiled_dir);
+        }
         DeleteFileW(bridge_out);
         RemoveDirectoryW(bridge_dir);
     }
-    RemoveDirectoryW(scratch);
+    if (!host_source) RemoveDirectoryW(scratch);
     RemoveDirectoryW(staged);
     if (!RemoveDirectoryW(root)) result = fail("Delete temporary probe directory", GetLastError());
-    if (result == 0) {
+    if (result == 0 && !host_source) {
         if (checkout) puts("PASS (bridge): Pi.Codemode round-trip, UTF-8 output, private/checkout read denial, and cancelled Haskell tool wait");
         else if (toolchain) puts("PASS (GHC): Template Haskell compiled and executed; both phases denied access to the private file");
         if (strstr(output, "network:") != NULL) puts("LPAC: Winsock could not initialize; no loopback connection attempted");
@@ -535,11 +701,17 @@ cleanup:
 int wmain(int argc, WCHAR **argv) {
     if (argc == 10 && wcscmp(argv[1], L"--child") == 0) return child(argv);
     if (argc == 3 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2]);
-    if (argc == 1) return parent(FALSE, NULL, NULL, NULL, NULL);
-    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE, NULL, NULL, NULL, NULL);
-    if (argc == 4 && wcscmp(argv[1], L"--ghc") == 0) return parent(FALSE, argv[2], argv[3], NULL, NULL);
-    if (argc == 6 && wcscmp(argv[1], L"--bridge") == 0) return parent(FALSE, argv[2], argv[3], argv[4], argv[5]);
-    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac | --ghc <disposable bindist> <version> |\n"
+    if (argc == 6 && wcscmp(argv[1], L"--host-child") == 0)
+        return check_token() || check_private_registry() ? 1 : run_ghc(argv[4], argv[2], argv[3], argv[5], FALSE);
+    if (argc == 1) return parent(FALSE, FALSE, NULL, NULL, NULL, NULL, NULL, 0);
+    if (argc == 2 && wcscmp(argv[1], L"--lpac") == 0) return parent(TRUE, FALSE, NULL, NULL, NULL, NULL, NULL, 0);
+    if (argc == 2 && wcscmp(argv[1], L"--lpac-registry-read") == 0) return parent(TRUE, TRUE, NULL, NULL, NULL, NULL, NULL, 0);
+    if (argc == 4 && wcscmp(argv[1], L"--ghc") == 0) return parent(FALSE, FALSE, argv[2], argv[3], NULL, NULL, NULL, 0);
+    if (argc == 6 && wcscmp(argv[1], L"--bridge") == 0)
+        return parent(TRUE, TRUE, argv[2], argv[3], argv[4], argv[5], NULL, 0);
+    if (argc == 8 && wcscmp(argv[1], L"--host") == 0)
+        return parent(TRUE, TRUE, argv[2], argv[3], argv[4], argv[5], argv[6], wcstoul(argv[7], NULL, 10));
+    fprintf(stderr, "Usage: windows-sandbox-probe.exe [--lpac | --lpac-registry-read | --ghc <disposable bindist> <version> |\n"
         "       --bridge <disposable bindist> <version> <Cabal store entry> <checkout>]\n");
     return 1;
 }

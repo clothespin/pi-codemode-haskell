@@ -8,10 +8,10 @@ Build with a Windows SDK toolchain or a MinGW-w64 cross-compiler. For example, f
 
 ```sh
 x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -municode \
-  test/windows-sandbox-probe.c -o windows-sandbox-probe.exe -luserenv -ladvapi32 -lws2_32
+  test/windows-sandbox-probe.c -o windows-sandbox-probe.exe -luserenv -ladvapi32 -lws2_32 -lonecore
 ```
 
-Run `windows-sandbox-probe.exe` from a **standard** Windows account. It uses a temporary AppContainer profile and NTFS scratch directory; it does not need any global ACL, firewall, or loopback-exemption changes. Also run `windows-sandbox-probe.exe --lpac` to test a Less Privileged AppContainer. A nonzero exit reports the first failed check.
+Run `windows-sandbox-probe.exe` from a **standard** Windows account. It uses a temporary AppContainer profile and NTFS scratch directory; it does not need any global ACL, firewall, or loopback-exemption changes. `--lpac` tests a Less Privileged AppContainer without capabilities. `--lpac-registry-read` adds the read-only registry capability needed for subprocess creation and checks that the sandbox still cannot open a private HKCU key. Neither mode adds a network capability. A nonzero exit reports the first failed check.
 
 The test verifies process tokens, inherited stdin/stdout pipes, an allowlisted environment, read-only source, writable scratch, and denial of a private sibling file. A second file, readable by All Application Packages, distinguishes ordinary AppContainer access from LPAC. The parent verifies that an unrestricted client can connect to its loopback listener before testing the sandboxed client. Closing the Job Object must kill both the running sandbox child and its still-running descendant.
 
@@ -29,14 +29,22 @@ For the full Haskell bridge fixture, build Aeson 2.x with the same GHC into a Ca
 windows-sandbox-probe.exe --bridge "C:\path\to\extracted\ghc-9.10.3" 9.10.3 ghc-9.10.3-b42a "C:\path\to\checkout"
 ```
 
-Only copies of `haskell/Pi/Codemode.hs` and `test/windows-bridge-smoke.hs` are staged. The real bridge sends a tool request and receives a JSON reply over pipes, emits Unicode text, and blocks on a second request. The harness cancels it by closing the Job Object, then waits for the actual Haskell executable to exit. Both Template Haskell and the executable must get permission errors when reading the original checkout fixture and the private sibling file. This is a native protocol fixture, not a test of Pi's JavaScript host.
+The bridge test uses LPAC with `registryRead`. It stages copies of `haskell/Pi/Codemode.hs` and `test/windows-bridge-smoke.hs`, exchanges JSON with the real Haskell bridge, checks Unicode output, and kills the live executable while it waits for a second tool reply. Both Template Haskell and execution must be denied access to the original checkout fixture, a private sibling file, and a file readable by All Application Packages.
+
+Run the same LPAC launcher with the real JavaScript protocol runner and Pi tool dispatcher (Node 22.18+):
+
+```bat
+node --experimental-strip-types test/windows-host-smoke.mts .\windows-sandbox-probe.exe "C:\path\to\bindist" 9.10.3 ghc-9.10.3-b42a .
+```
+
+The test exercises a normal tool round-trip, cancellation of a pending Pi tool and Haskell job, and a deadline during a Template Haskell splice. It uses an explicit test launcher, not the installed extension's Windows runtime selection. This test limits the Windows job to 2 GiB of committed memory, 32 active processes, and 30 seconds of aggregate user-mode CPU time.
 
 ## Local results
 
 - **Server 2022 Standard Evaluation, Server Core, x64 build 20348.587**, 1.5 GiB RAM: ordinary AppContainer passed from OpenSSH (Session 0) as a standard user. The sandboxed TCP loopback attempt did not connect. This does not test general network egress, other IPC, or the Windows client SKUs.
-- **LPAC without capabilities:** starting the probe, differentiating the All Application Packages grant, and denying private-file access worked. Winsock initialization failed (`WSASYSCALLFAILURE`), and the attempt to spawn the descendant failed (`ERROR_ACCESS_DENIED`). This mode did not pass the tree test.
+- **LPAC without capabilities:** starting the probe, differentiating the All Application Packages grant, and denying private-file access worked. Winsock initialization failed (`WSASYSCALLFAILURE`), and spawning a descendant failed (`ERROR_ACCESS_DENIED`). Adding only `registryRead` fixed descendant creation, while loopback and the private HKCU canary remained inaccessible. `lpacAppExperience` alone did not fix descendant creation.
 - **GHC 9.10.3, interactive session:** AppContainer could open the compiler executable, but `GetFinalPathNameByHandleW` denied DOS volume-name lookup (NT volume-name lookup worked). An explicit `-B` bypassed GHC's installation discovery. The bundled Clang's startup expanded its path with `GetLongPathNameW`, which got `ERROR_ACCESS_DENIED` through the normal user-profile path, even for `--version`. A root-level junction did not help. A session-local `X:` mapping let the same API succeed without granting access to the profile directories. Under that mapping, both phases of `--ghc` passed, including private-file denial in the splice and the compiled program.
-- **Bridge and Aeson 2.2.3.0, interactive session:** `--bridge` passed on the same guest. The actual `Pi.Codemode` sent a tool request, read a JSON reply, emitted `λ`, and blocked on a second request. Closing the job killed the live Haskell process. The Template Haskell splice and the executable both got permission errors for the private file and the original checkout fixture.
-- **GHC 9.10.3, OpenSSH / Session 0:** the same `--ghc` command exited with `0xc0000142` (`STATUS_DLL_INIT_FAILED`). GHC imports `USER32.dll` and `GDI32.dll`; standalone loads of both inside the Session 0 AppContainer returned error `1114`, including with Win32k lockdown. The standard-user SSH session was also denied at `CreateWindowStationW` when testing a private station. QEMU `cache=none` did not change the observed isolation or startup failures.
+- **Bridge and Aeson 2.2.3.0, interactive session:** the native bridge probe and the Node 22 host smoke test passed. The LPAC host test exercised the shipping JavaScript protocol parser and tool dispatcher, preserved `λ`, confirmed the nested tool received cancellation, and observed zero active job processes after cancellation of both a tool wait and a running Template Haskell splice.
+- **GHC 9.10.3, OpenSSH / Session 0:** the default SSH desktop failed with `0xc0000142` (`STATUS_DLL_INIT_FAILED`). GHC imports `USER32.dll` and `GDI32.dll`; standalone loads of both inside the Session 0 AppContainer returned error `1114`, including with Win32k lockdown. QEMU `cache=none` made no difference. In a separate local experiment, an administrator created a new, noninteractive, Low-labelled window station and desktop in Session 0. With the native launcher's `lpDesktop` pointed there, the full Node/LPAC test passed over SSH as the standard user. The administrator did not run GHC or modify the default window station. Windows requires administrator membership to create a *named* station, so that experiment is not an unprivileged headless setup.
 
-Before enabling the extension on Windows, validate network and IPC denial during both compilation and execution beyond the native probe's loopback fixture. The JavaScript host's process launch and cancellation path, resource limits, Windows client support, and compiler provisioning still need end-to-end validation.
+Before enabling the extension on Windows, validate network and IPC denial during both compilation and execution beyond the native probe's loopback fixture. Compiler selection and packaging, teardown under abrupt host failure, scratch storage limits, and Windows client support still need release-level validation.
