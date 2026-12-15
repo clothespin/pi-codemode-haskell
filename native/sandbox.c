@@ -122,7 +122,17 @@ int main(int argc, char **argv) {
     }
     CHECK(symlink("usr/bin", "bin"));
     CHECK(symlink("usr/lib", "lib"));
+#if defined(__x86_64__)
+    if (access("/lib64/ld-linux-x86-64.so.2", F_OK) == 0) {
+        CHECK(mkdir("lib64", 0755));
+        bind_ro("/lib64/ld-linux-x86-64.so.2", "lib64/ld-linux-x86-64.so.2", 0);
+    } else {
+        CHECK(symlink("usr/lib", "lib64"));
+    }
+#else
     CHECK(symlink("usr/lib", "lib64"));
+#endif
+
     CHECK(mkdir("work", 0755)); CHECK(mkdir("work/Pi", 0755));
     bind_ro(argv[1], "work/Main.hs", 0);
     bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
