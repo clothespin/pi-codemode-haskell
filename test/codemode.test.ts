@@ -21,6 +21,25 @@ test("registers only codemode_haskell and leaves JavaScript codemode untouched",
   expect(registrations[0]).toMatchObject({ name: "codemode_haskell", exposure: "model-only" });
 });
 
+test("explains when to use Haskell orchestration", () => {
+  const registrations: any[] = [];
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+  } as unknown as ExtensionAPI);
+  expect(registrations[0].description).toContain("Prefer over Bash/Python orchestration");
+  expect(registrations[0].promptSnippet).toContain("complex tool workflows");
+  expect(registrations[0].promptGuidelines).toEqual(expect.arrayContaining([
+    expect.stringContaining("Use codemode_haskell"),
+    expect.stringContaining("Bash/Python"),
+  ]));
+  const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[] };
+  handlers.before_agent_start({ systemPromptOptions }, {});
+  handlers.before_agent_start({ systemPromptOptions }, {});
+  expect(systemPromptOptions.promptGuidelines).toEqual([expect.stringContaining("codemode_haskell")]);
+});
+
 test("runs Haskell and emits filtered Unicode output", async () => {
   const result = await runHaskell(prelude + `main = do
   emit "λ"

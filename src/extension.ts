@@ -8,12 +8,17 @@ import { runtimeSelector } from './runtime.mjs';
 const NAME = "codemode_haskell";
 const SCRIPT_TOOLS = new Set([NAME, "codemode"]);
 const description = [
-  'Use {-# LANGUAGE OverloadedStrings #-}, import Pi.Codemode and Data.Aeson.',
-  'listTools lists names; describeTool name gives schemas and guidelines.',
-  'callTool name args returns an Aeson Value or throws; tryTool returns Either Text Value.',
-  `concurrentlyTools [ToolCall name args, ...] returns ordered [Either Text Value] for independent calls (${MAX_CONCURRENT_CALLS} at once).`,
-  'Use emit (Text) or emitJson (Value), not stdout.',
+  'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
+  'Prefer over Bash/Python orchestration. One simple call: use the direct tool.',
+  'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
+  'callTool throws; tryTool returns Either; concurrentlyTools runs up to four calls.',
 ].join("\n");
+const selectionRules = [
+  'Use codemode_haskell for multi-call, loop, filter, join, or parallel tool work.',
+  'Prefer codemode_haskell over Bash/Python heredocs for tool orchestration.',
+  'Use direct tools for one simple call.',
+];
+const turnReminder = 'Use codemode_haskell for complex tool work; prefer it over Bash/Python orchestration.';
 
 export function bridgeFor(ctx: ExtensionToolContext, guidelines: (name: string) => readonly string[]) {
   const callable = new Map(ctx.tools.filter(tool => !SCRIPT_TOOLS.has(tool.name)).map(tool => [tool.name, tool]));
@@ -44,12 +49,19 @@ export function bridgeFor(ctx: ExtensionToolContext, guidelines: (name: string) 
 
 export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();
+  if (typeof pi.on === 'function') pi.on('before_agent_start', event => {
+    const options = event.systemPromptOptions;
+    if (options.selectedTools.includes(NAME) && !options.promptGuidelines.includes(turnReminder)) {
+      options.promptGuidelines.push(turnReminder);
+    }
+  });
   const guidelines = new Map<string, readonly string[]>();
   pi.registerTool({
     name: NAME,
     label: NAME,
     description,
-    promptSnippet: "Filter tool results in sandboxed Haskell",
+    promptSnippet: "Run complex tool workflows in sandboxed Haskell.",
+    promptGuidelines: selectionRules,
     renderCall(args, theme, context) {
       const view = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
       const title = theme.fg("toolTitle", theme.bold(NAME));
