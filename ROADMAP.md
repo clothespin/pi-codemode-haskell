@@ -7,6 +7,7 @@ Linux x86-64 and ARM64, and macOS Apple Silicon are supported. The following por
 - [ ] **macOS (Intel):** Reuse the Darwin launcher and test an x86-64 runtime on Intel hardware.
 - [ ] **Windows via WSL2:** Run Pi inside WSL2. Verify user namespaces, seccomp and cancellation, then document setup and kernel requirements.
 - [x] **Native Windows (interactive x64):** Bundled LPAC launcher with a prepared GHC/Aeson runtime, validated on [Server 2022 Core](test/windows-sandbox.md). SSH, services, and Session 0 fail closed; an administrator-provisioned private desktop is an experiment, not a shipped headless backend.
+- [ ] **FreeBSD amd64 (experimental):** Pi, Node, GHC, Cabal, and Aeson run on FreeBSD 14.5. A root-installed jail broker is the planned boundary; the [broker prototype](test/freebsd-broker.md) is not enabled until its template mounts, cleanup, installer, and end-to-end bridge test are complete.
 
 ## Release criteria for every port
 
