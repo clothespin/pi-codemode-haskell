@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -49,7 +49,10 @@ function darwinToolchain() {
     for (const name of ordered) {
       const db = join(root, name, 'package.db');
       try {
-        if (existsSync(db) && readdirSync(db).some(file => file.startsWith('aeson-'))) { packageDb = db; break; }
+        if (existsSync(db) && readdirSync(db).some(file => {
+          if (!file.endsWith('.conf')) return false;
+          try { return /^name:\s+aeson\s*$/m.test(readFileSync(join(db, file), 'utf8')); } catch { return false; }
+        })) { packageDb = db; break; }
       } catch { /* Try the next package database. */ }
     }
     if (packageDb) break;

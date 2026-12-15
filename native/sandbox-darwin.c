@@ -54,6 +54,7 @@ static void quoted_append(char *buf, size_t cap, size_t *len, const char *prefix
 static void allow_read(char *buf, size_t cap, size_t *len, const char *path, int subpath) {
     if (!path || !*path) return;
     quoted_append(buf, cap, len, subpath ? "(allow file-read* (subpath " : "(allow file-read* (literal ", path, "\"))\n");
+    if (subpath) quoted_append(buf, cap, len, "(allow file-read* (literal ", path, "\"))\n");
 }
 
 static void allow_ancestors(char *buf, size_t cap, size_t *len, const char *path) {
@@ -113,13 +114,49 @@ int main(int argc, char **argv) {
         strncpy(store, pkgdb, sizeof store - 1);
         char *s = strrchr(store, '/'); if (s) *s = 0;
     }
+    char developer_clang[PATH_MAX] = "";
+    char developer_dir[PATH_MAX];
+    ssize_t dlen = readlink("/var/select/developer_dir", developer_dir, sizeof developer_dir - 1);
+    if (dlen > 0) {
+        developer_dir[dlen] = 0;
+        if (strstr(developer_dir, "CommandLineTools")) snprintf(developer_clang, sizeof developer_clang, "%s/usr/bin/clang", developer_dir);
+        else snprintf(developer_clang, sizeof developer_clang, "%s/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", developer_dir);
+    }
+    const char *clang_candidates[] = {developer_clang, "/Library/Developer/CommandLineTools/usr/bin/clang", "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", NULL};
+    const char *clang = NULL;
+    for (int i = 0; clang_candidates[i]; i++) if (*clang_candidates[i] && access(clang_candidates[i], X_OK) == 0) { clang = clang_candidates[i]; break; }
+    char toolbin[PATH_MAX] = "";
+    if (clang) {
+        snprintf(toolbin, sizeof toolbin, "%s/bin", tmp);
+        CHECK(mkdir(toolbin, 0700));
+        const char *toolnames[] = {"gcc", "clang", "cc", NULL};
+        for (int i = 0; toolnames[i]; i++) {
+            char lp[PATH_MAX + 16];
+            snprintf(lp, sizeof lp, "%s/%s", toolbin, toolnames[i]);
+            CHECK(symlink(clang, lp));
+        }
+    }
+
     char profile[16384]; size_t plen = 0; profile[0] = 0;
     append(profile, sizeof profile, &plen, "(version 1)\n(deny default)\n");
     append(profile, sizeof profile, &plen, "(allow process*)\n(allow sysctl-read)\n(allow mach-lookup)\n");
     append(profile, sizeof profile, &plen, "(allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/Library\") (subpath \"/Applications\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\"))\n");
+    append(profile, sizeof profile, &plen, "(allow file-read* (literal \"/\") (literal \"/var\") (literal \"/System\") (literal \"/usr\") (literal \"/bin\") (literal \"/sbin\") (literal \"/Library\") (literal \"/Applications\") (literal \"/opt/homebrew\") (literal \"/usr/local\"))\n");
+    append(profile, sizeof profile, &plen, "(allow file-read* (literal \"/private/var/select\") (subpath \"/private/var/select\") (literal \"/var/select\") (subpath \"/var/select\") (literal \"/private/var/select/sh\") (literal \"/var/select/sh\"))\n");
+#ifdef __APPLE__
+    char user_tmp[PATH_MAX], user_tmp_real[PATH_MAX];
+    if (confstr(_CS_DARWIN_USER_TEMP_DIR, user_tmp, sizeof user_tmp) > 0 && realpath(user_tmp, user_tmp_real)) {
+        char rule[PATH_MAX + 160];
+        snprintf(rule, sizeof rule, "(allow file-read-metadata (literal \"%s\"))\n(allow file-read* (regex #\"^%s/xcrun_db\"))\n(allow file-write* (regex #\"^%s/xcrun_db\"))\n", user_tmp_real, user_tmp_real, user_tmp_real);
+        append(profile, sizeof profile, &plen, rule);
+    }
+#endif
+
     append(profile, sizeof profile, &plen, "(allow file-read* (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\"))\n");
     quoted_append(profile, sizeof profile, &plen, "(allow file-read* (subpath ", work, "\"))\n");
+    quoted_append(profile, sizeof profile, &plen, "(allow file-read* (literal ", work, "\"))\n");
     quoted_append(profile, sizeof profile, &plen, "(allow file-write* (subpath ", tmp, "\"))\n");
+    quoted_append(profile, sizeof profile, &plen, "(allow file-read* (literal ", tmp, "\"))\n");
     append(profile, sizeof profile, &plen, "(allow file-write* (literal \"/dev/null\"))\n");
     allow_ancestors(profile, sizeof profile, &plen, base);
     allow_ancestors(profile, sizeof profile, &plen, ghc);
@@ -151,7 +188,11 @@ int main(int argc, char **argv) {
         _exit(125);
     }
     CHECK(chdir(tmp));
-    char *env[] = {"HOME=/tmp", "TMPDIR=/tmp", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", NULL};
+    char *env[] = {"HOME=/tmp", "TMPDIR=/tmp", "LANG=en_US.UTF-8", NULL, NULL};
+    char pathvar[PATH_MAX + 512];
+    snprintf(pathvar, sizeof pathvar, "PATH=%s%s/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", clang ? toolbin : "", clang ? ":" : "");
+    env[3] = pathvar;
+
     // HOME/TMPDIR must point at the writable scratch; use absolute paths below.
     char homevar[PATH_MAX + 8], tmpvar[PATH_MAX + 8];
     snprintf(homevar, sizeof homevar, "HOME=%s", tmp);
@@ -159,7 +200,7 @@ int main(int argc, char **argv) {
     env[0] = homevar; env[1] = tmpvar;
     char *args[16]; int n = 0;
     args[n++] = (char *)ghc;
-    args[n++] = "-v3"; args[n++] = "-ignore-dot-ghci"; args[n++] = "-package-env"; args[n++] = "-";
+    args[n++] = "-ignore-dot-ghci"; args[n++] = "-package-env"; args[n++] = "-";
     if (pkgdb && *pkgdb) { args[n++] = "-package-db"; args[n++] = (char *)pkgdb; }
     args[n++] = "-package=aeson"; args[n++] = "-i../"; args[n++] = "../Main.hs"; args[n++] = "-e"; args[n++] = "main"; args[n++] = NULL;
     execve(ghc, args, env);

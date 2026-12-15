@@ -63,24 +63,11 @@ jobs:
           brew install ghc cabal-install
           cabal update
           cabal install --lib aeson --package-env "$RUNNER_TEMP/aeson-env"
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: |
-            ~/.cabal
-            ~/.ghc
-            ~/.local/state/cabal
-            ~/.local/share/cabal
-            ~/Library/Application Support/cabal
-          key: macos-arm64-ghc-9.14.1-aeson-v1
       - name: Build launcher
         run: sh scripts/build-darwin-sandbox.sh
       - name: Test
         run: |
           bun install --ignore-scripts
-          find "$HOME" -maxdepth 7 -name package.db -print 2>/dev/null || true
-          find "$HOME" -maxdepth 6 -name 'ghc-*' -type d -print 2>/dev/null |head -20 || true
-          bun -e 'import {runHaskell} from "./src/sandbox.ts"; console.log(await runHaskell("import Pi.Codemode\nmain = emit \"ok\"", async () => ({})));' || true
           bun test
       - uses: actions/upload-artifact@v4
         with:

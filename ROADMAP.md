@@ -1,9 +1,9 @@
 # Platform roadmap
 
-Linux x86-64 and ARM64 are supported. The following ports are planned for later updates, in roughly this order.
+Linux x86-64 and ARM64, and macOS Apple Silicon are supported. The following ports are planned for later updates, in roughly this order.
 
 - [x] **Linux ARM64:** Static launcher and GHC fallback for AArch64, tested on native ARM64 and x86-64 runners.
-- [ ] **macOS (Apple Silicon):** Evaluate supported sandbox APIs for isolating GHC and its subprocesses. Validate resource limits, signing and notarization.
+- [x] **macOS (Apple Silicon):** Native Seatbelt launcher with ad-hoc signing and system GHC/Aeson support; validated on Apple Silicon CI. No bundled macOS runtime yet.
 - [ ] **macOS (Intel):** Reuse the Darwin launcher and test an x86-64 runtime on Intel hardware.
 - [ ] **Windows via WSL2:** Run Pi inside WSL2. Verify user namespaces, seccomp and cancellation, then document setup and kernel requirements.
 - [ ] **Native Windows:** Evaluate AppContainer, filesystem ACLs and Job Objects for compiler isolation, limits and process-tree cleanup.
