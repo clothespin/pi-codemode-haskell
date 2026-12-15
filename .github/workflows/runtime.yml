@@ -1,4 +1,4 @@
-name: Check fallback runtime
+name: Check runtime sandbox
 on: [workflow_dispatch, pull_request]
 permissions:
   contents: read
@@ -44,20 +44,32 @@ jobs:
           path: |
             ghc-linux-${{ matrix.arch }}.tar.xz
             native/sandbox-${{ matrix.arch }}
-
-
-  darwin-probe:
+  darwin:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal
+            ~/.ghc
+            ~/.local/state/cabal
+            ~/.local/share/cabal
+            ~/Library/Application Support/cabal
+          key: macos-arm64-ghc-9.14.1-aeson-v1
       - name: Install GHC and Aeson
         run: |
           brew install ghc cabal-install
-          ghc --version
           cabal update
           cabal install --lib aeson
-          find "$HOME/.cabal/store" -maxdepth 3 -name package.db -print
-          find "$HOME/.ghc" -path '*/environments/default' -print -exec cat {} \;
-          db=$(find "$HOME/.cabal/store" -maxdepth 3 -name package.db | head -1)
-          printf '{-# LANGUAGE OverloadedStrings #-}\nimport Data.Aeson\nmain = print (encode (object ["ok" .= True]))\n' > Main.hs
-          ghc -ignore-dot-ghci -package-env - -package-db "$db" -package=aeson Main.hs -e main
+      - name: Build launcher
+        run: sh scripts/build-darwin-sandbox.sh
+      - name: Test
+        run: |
+          bun install --ignore-scripts
+          bun test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-darwin-arm64
+          path: native/sandbox-darwin-arm64

@@ -28,20 +28,23 @@ test('broken namespaces do not cause a compiler download', async () => {
   await expect(select(console.warn)).rejects.toThrow('unprivileged user namespaces');
 });
 
-test('bad checksum is rejected before extraction and leaves no cache entry', async () => {
-  const cache = await mkdtemp(join(tmpdir(), 'ghc-test-'));
-  try {
-    await expect(provision(cache, () => {}, undefined, async () => new Response('bad'))).rejects.toThrow('checksum');
-    expect(await readdir(cache)).toEqual([]);
-  } finally { await rm(cache, { recursive: true }); }
-});
+if (process.platform === 'linux') {
+  test('bad checksum is rejected before extraction and leaves no cache entry', async () => {
+    const cache = await mkdtemp(join(tmpdir(), 'ghc-test-'));
+    try {
+      await expect(provision(cache, () => {}, undefined, async () => new Response('bad'))).rejects.toThrow('checksum');
+      expect(await readdir(cache)).toEqual([]);
+    } finally { await rm(cache, { recursive: true }); }
+  });
+}
 
 test('uses a verified runtime asset for each supported architecture', () => {
   for (const arch of ['x64', 'arm64']) {
-    const info = runtimeInfo(arch);
+    const info = runtimeInfo('linux', arch);
     expect(info.file).toBe(`ghc-linux-${arch}.tar.xz`);
     expect(info.url).toEndWith(`/runtime-9.0.2-1/${info.file}`);
     expect(info.digest).toMatch(/^[a-f0-9]{64}$/);
   }
-  expect(runtimeInfo('riscv64')).toBeNull();
+  expect(runtimeInfo('linux', 'riscv64')).toBeNull();
+  expect(runtimeInfo('darwin', 'arm64')).toBeNull();
 });
