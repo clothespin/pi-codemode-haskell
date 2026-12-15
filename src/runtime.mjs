@@ -45,7 +45,7 @@ function darwinToolchain() {
     if (!existsSync(root)) continue;
     let entries;
     try { entries = readdirSync(root).filter(name => name.startsWith('ghc-')); } catch { continue; }
-    const ordered = [...entries.filter(name => name === `ghc-${version}`), ...entries.filter(name => name !== `ghc-${version}`)];
+    const ordered = [...entries.filter(name => name === `ghc-${version}`), ...entries.filter(name => name.startsWith(`ghc-${version}-`)), ...entries.filter(name => name !== `ghc-${version}` && !name.startsWith(`ghc-${version}-`))];
     for (const name of ordered) {
       const db = join(root, name, 'package.db');
       try {
