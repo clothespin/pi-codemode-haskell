@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
     }
     char profile[16384]; size_t plen = 0; profile[0] = 0;
     append(profile, sizeof profile, &plen, "(version 1)\n(deny default)\n");
-    append(profile, sizeof profile, &plen, "(allow process*)\n(allow sysctl-read)\n");
+    append(profile, sizeof profile, &plen, "(allow process*)\n(allow sysctl-read)\n(allow mach-lookup)\n");
     append(profile, sizeof profile, &plen, "(allow file-read* (subpath \"/System\") (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/Library\") (subpath \"/Applications\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\"))\n");
     append(profile, sizeof profile, &plen, "(allow file-read* (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\"))\n");
     quoted_append(profile, sizeof profile, &plen, "(allow file-read* (subpath ", work, "\"))\n");
