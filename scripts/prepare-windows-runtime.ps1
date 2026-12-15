@@ -1,0 +1,50 @@
+param(
+    [Parameter(Mandatory = $true)][string] $Bindist,
+    [string] $Cabal = 'cabal'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Get-Item -LiteralPath $Bindist
+if (-not $root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Use a dedicated, freshly extracted GHC distribution, not a link or shared installation.'
+}
+$compiler = @(Get-ChildItem -LiteralPath (Join-Path $root.FullName 'bin') -File |
+    Where-Object { $_.Name -match '^ghc-[0-9]+(\.[0-9]+)+\.exe$' })
+if ($compiler.Count -ne 1) { throw 'Expected one versioned ghc executable in the Windows bindist.' }
+$version = $compiler[0].BaseName.Substring(4)
+$pkg = Join-Path $root.FullName "bin\ghc-pkg-$version.exe"
+if (-not (Test-Path -LiteralPath $pkg -PathType Leaf)) { throw 'The bindist is missing the matching ghc-pkg.' }
+$store = Join-Path $root.FullName 'pi-deps'
+$cabalExe = (Get-Command -Name $Cabal -CommandType Application).Source
+$project = Join-Path ([IO.Path]::GetTempPath()) ('pi-codemode-deps-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $project | Out-Null
+Push-Location -LiteralPath $project
+try {
+    @'
+cabal-version: 2.4
+name: pi-codemode-deps
+version: 0.0.0
+build-type: Simple
+library
+  exposed-modules: PiCodemodeDeps
+  default-language: Haskell2010
+  build-depends: base, aeson ==2.2.3.0
+'@ | Set-Content -LiteralPath 'pi-codemode-deps.cabal' -Encoding Ascii
+    'module PiCodemodeDeps where' | Set-Content -LiteralPath 'PiCodemodeDeps.hs' -Encoding Ascii
+    & $cabalExe update
+    if ($LASTEXITCODE) { throw 'Cabal could not update the package index.' }
+    & $cabalExe "--store-dir=$store" build --only-dependencies "--with-compiler=$($compiler[0].FullName)" "--with-hc-pkg=$pkg" `
+        --disable-optimization --disable-documentation --disable-shared -j1 --index-state=2025-10-01T00:00:00Z
+    if ($LASTEXITCODE) { throw 'Cabal could not build the private Aeson package store.' }
+    $entries = @(Get-ChildItem -LiteralPath $store -Directory | Where-Object {
+        $_.Name -match ('^ghc-' + [Regex]::Escape($version) + '(-[a-f0-9]+)?$') -and
+        @(Get-ChildItem -Path (Join-Path $_.FullName 'package.db\aeson-*.conf') -File).Count -gt 0
+    })
+    if ($entries.Count -ne 1) { throw 'Expected exactly one matching Aeson package database in pi-deps.' }
+    $json = @{version = $version; store = $entries[0].Name} | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $root.FullName '.pi-codemode-windows.json'), $json, (New-Object Text.UTF8Encoding($false)))
+    Write-Host ("Set PI_HASKELL_WINDOWS_RUNTIME to " + $root.FullName + " before starting Pi from an interactive desktop.")
+} finally {
+    Pop-Location
+    Remove-Item -LiteralPath $project -Force -Recurse
+}

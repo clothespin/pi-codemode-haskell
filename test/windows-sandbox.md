@@ -1,6 +1,6 @@
 # Native Windows sandbox feasibility
 
-This probe exercises Windows isolation primitives, not the Pi extension or a production launcher. Native Windows stays disabled until the shared compiler and execution tests pass under isolation.
+The extension ships an interactive Windows x64 LPAC launcher. The standalone probe below exercises the isolation primitives separately. Use the [Windows setup in the README](../README.md#windows-setup) for the packaged launcher.
 
 ## Run the probe
 
@@ -39,6 +39,12 @@ node --experimental-strip-types test/windows-host-smoke.mts .\windows-sandbox-pr
 
 The test exercises a normal tool round-trip, cancellation of a pending Pi tool and Haskell job, and a deadline during a Template Haskell splice. It uses an explicit test launcher, not the installed extension's Windows runtime selection. This test limits the Windows job to 2 GiB of committed memory, 32 active processes, and 30 seconds of aggregate user-mode CPU time.
 
+## Test the packaged backend
+
+From the checkout after preparing the runtime, run `node --experimental-strip-types test/windows-runtime-smoke.mts "$env:PI_HASKELL_WINDOWS_RUNTIME"` in an interactive Windows PowerShell session. This uses the actual Windows runtime selector, bundled launcher, Pi bridge and job cancellation rather than the probe executable.
+
+On the QEMU guest you can also build `test/windows-network-probe.c` for x64 Windows and copy the result to `<bindist>\bin\pi-network-probe.exe`. Give the smoke script a second argument with the port of a test listener on the Linux host's `127.0.0.1`. The smoke script first proves the listener is reachable via the QEMU gateway `10.0.2.2` outside LPAC, then checks that both Template Haskell and execution are denied the same connection inside LPAC.
+
 ## Local results
 
 - **Server 2022 Standard Evaluation, Server Core, x64 build 20348.587**, 1.5 GiB RAM: ordinary AppContainer passed from OpenSSH (Session 0) as a standard user. The sandboxed TCP loopback attempt did not connect. This does not test general network egress, other IPC, or the Windows client SKUs.
@@ -47,4 +53,4 @@ The test exercises a normal tool round-trip, cancellation of a pending Pi tool a
 - **Bridge and Aeson 2.2.3.0, interactive session:** the native bridge probe and the Node 22 host smoke test passed. The LPAC host test exercised the shipping JavaScript protocol parser and tool dispatcher, preserved `λ`, confirmed the nested tool received cancellation, and observed zero active job processes after cancellation of both a tool wait and a running Template Haskell splice.
 - **GHC 9.10.3, OpenSSH / Session 0:** the default SSH desktop failed with `0xc0000142` (`STATUS_DLL_INIT_FAILED`). GHC imports `USER32.dll` and `GDI32.dll`; standalone loads of both inside the Session 0 AppContainer returned error `1114`, including with Win32k lockdown. QEMU `cache=none` made no difference. In a separate local experiment, an administrator created a new, noninteractive, Low-labelled window station and desktop in Session 0. With the native launcher's `lpDesktop` pointed there, the full Node/LPAC test passed over SSH as the standard user. The administrator did not run GHC or modify the default window station. Windows requires administrator membership to create a *named* station, so that experiment is not an unprivileged headless setup.
 
-Before enabling the extension on Windows, validate network and IPC denial during both compilation and execution beyond the native probe's loopback fixture. Compiler selection and packaging, teardown under abrupt host failure, scratch storage limits, and Windows client support still need release-level validation.
+The packaged backend passed on Server 2022 Core with GHC 9.10.3 and Aeson 2.2.3.0. Its smoke test denied direct home and checkout reads, a same-user named pipe, and a TCP listener reachable outside LPAC during both compilation and execution. It also passed the tool round-trip and cancellation of both an active tool call and a Template Haskell splice. The packaged launcher explicitly refuses Session 0. Windows client SKUs, ARM64, a bundled compiler, and a Windows scratch disk quota are outside this first target.

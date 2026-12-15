@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { checkWindowsSandbox, windowsSandboxArgs } from './windows-runtime.mjs';
 
 const exec = promisify(execFile);
 const bridge = fileURLToPath(new URL('../haskell/Pi/Codemode.hs', import.meta.url));
@@ -25,7 +26,9 @@ export function runtimeInfo(platform = process.platform, arch = process.arch) {
   const info = runtimes[arch];
   return info ? { ...info, url: `${releaseUrl}/${info.file}` } : null;
 }
-export const launcher = fileURLToPath(new URL(process.platform === 'darwin' ? `../native/sandbox-darwin-${process.arch}` : `../native/sandbox-${process.arch}`, import.meta.url));
+const launcherFile = process.platform === 'darwin' ? `sandbox-darwin-${process.arch}`
+  : process.platform === 'win32' ? `sandbox-win32-${process.arch}.exe` : `sandbox-${process.arch}`;
+export const launcher = fileURLToPath(new URL(`../native/${launcherFile}`, import.meta.url));
 
 let darwinCache;
 function darwinToolchain() {
@@ -62,6 +65,7 @@ function darwinToolchain() {
 }
 
 export function sandboxArgs(source, runtime) {
+  if (process.platform === 'win32') return windowsSandboxArgs(source, bridge);
   if (process.platform === 'darwin') {
     const tool = darwinToolchain();
     if (!tool) throw new Error('No system GHC found. Install GHC with Aeson 2.x for macOS.');
@@ -83,7 +87,9 @@ async function check(runtime, signal) {
   try {
     const source = join(dir, 'Main.hs');
     await writeFile(source, probe);
-    await exec(launcher, sandboxArgs(source, runtime), { cwd: dir, env: {}, timeout: 15000, signal });
+    const args = sandboxArgs(source, runtime);
+    if (process.platform === 'win32') await checkWindowsSandbox(launcher, args, signal);
+    else await exec(launcher, args, { cwd: dir, env: {}, timeout: 15000, signal });
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
@@ -121,7 +127,7 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
   let usable = false;
   let warned = false;
   return async (notify, parent) => {
-    if (!['linux', 'darwin'].includes(process.platform)) throw new Error('Haskell codemode requires Linux or macOS');
+    if (!['linux', 'darwin', 'win32'].includes(process.platform)) throw new Error('Haskell codemode requires Linux, macOS or interactive Windows x64');
     const deadline = AbortSignal.timeout(120000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (usable) return undefined;
@@ -132,6 +138,7 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
     } catch (e) {
       signal.throwIfAborted();
       const reason = String(e.stderr || e.message).trim();
+      if (process.platform === 'win32') throw new Error(`Windows GHC sandbox check failed: ${reason}`);
       if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
         throw new Error(`Cannot start Haskell sandbox. Check the launcher and unprivileged user namespaces: ${reason}`);
       }

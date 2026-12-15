@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { launcher, sandboxArgs } from './runtime.mjs';
+import { startWindowsSandbox } from './windows-runtime.mjs';
 
 const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
@@ -29,7 +30,9 @@ export function createHaskellRunner(startSandbox: SandboxLauncher, checkPlatform
 }
 
 export const runHaskell = createHaskellRunner((source, runtime) => {
-  const child = spawn(launcher, sandboxArgs(source, runtime), { cwd: dirname(source), env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  const args = sandboxArgs(source, runtime);
+  if (process.platform === "win32") return startWindowsSandbox(launcher, args);
+  const child = spawn(launcher, args, { cwd: dirname(source), env: {}, stdio: ["pipe", "pipe", "pipe"] });
   return {
     child,
     kill() {
@@ -37,7 +40,7 @@ export const runHaskell = createHaskellRunner((source, runtime) => {
     },
   };
 }, () => {
-  if (!["linux", "darwin"].includes(process.platform)) throw new Error("Haskell codemode requires Linux or macOS");
+  if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
 });
 
 async function run(startSandbox: SandboxLauncher, checkPlatform: () => void, code: string, handler: RequestHandler,

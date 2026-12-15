@@ -6,7 +6,7 @@ Linux x86-64 and ARM64, and macOS Apple Silicon are supported. The following por
 - [x] **macOS (Apple Silicon):** Native Seatbelt launcher with ad-hoc signing and system GHC/Aeson support; validated on Apple Silicon CI. No bundled macOS runtime yet.
 - [ ] **macOS (Intel):** Reuse the Darwin launcher and test an x86-64 runtime on Intel hardware.
 - [ ] **Windows via WSL2:** Run Pi inside WSL2. Verify user namespaces, seccomp and cancellation, then document setup and kernel requirements.
-- [ ] **Native Windows:** [Server Core tests](test/windows-sandbox.md) verified the Pi host, Template Haskell isolation, and Job Object cancellation in LPAC. Interactive sessions work as a standard user; Session 0 needs a separately provisioned private desktop. The packaged backend is not enabled yet.
+- [x] **Native Windows (interactive x64):** Bundled LPAC launcher with a prepared GHC/Aeson runtime, validated on [Server 2022 Core](test/windows-sandbox.md). SSH, services, and Session 0 fail closed; an administrator-provisioned private desktop is an experiment, not a shipped headless backend.
 
 ## Release criteria for every port
 

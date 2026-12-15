@@ -4,13 +4,13 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 ## Get started
 
-Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled), or macOS 15+ on Apple Silicon. The extension includes a native sandbox launcher; no bubblewrap or prlimit installation is needed.
+Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled), macOS 15+ on Apple Silicon, or an interactive Windows x64 session. The extension includes native sandbox launchers; no bubblewrap or prlimit installation is needed.
 
 On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
 
 On macOS, install GHC with Aeson 2.x and Template Haskell (for example with GHCup and `cabal install --lib aeson`). The extension uses that compiler with the system Command Line Tools or Xcode for linking. There is no bundled macOS runtime yet.
 
-Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
+Linux setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
 Install from GitHub and restart Pi:
 
@@ -29,6 +29,21 @@ For a permanent install, run `pi install "$PWD"` here and restart Pi. The extens
 > Use codemode_haskell to read README.md and package.json concurrently and show only the first line of each.
 
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
+
+### Windows setup
+
+Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core x64 is the local test target; SSH, services, Session 0, and Windows ARM64 are not supported. The extension refuses to run if the sandbox check fails.
+
+1. Extract a **dedicated copy** of the [GHC Windows x64 bindist](https://www.haskell.org/ghc/download_ghc_9_10_3.html) into a directory you own. Do not use a shared or system compiler installation, or a directory with junctions. Install Cabal separately and leave `X:` unused. GHC 9.10.3 with Aeson 2.2.3.0 is the tested combination.
+2. From a checkout, build the private Cabal store and point Pi at it:
+
+   ```powershell
+   .\scripts\prepare-windows-runtime.ps1 -Bindist C:\path\to\ghc-9.10.3
+   $env:PI_HASKELL_WINDOWS_RUNTIME = 'C:\path\to\ghc-9.10.3'
+   pi -e ./src/extension.ts --tools +codemode_haskell
+   ```
+
+   Preparation builds Aeson once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher temporarily grants its per-run sandbox read/execute access to that directory and maps it to `X:` only in your logon session.
 
 ## Why Haskell? Stop at the first match
 
@@ -92,8 +107,8 @@ main = do
 
 ## Isolation and limits
 
-On Linux, compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`. On macOS, they run under a bundled, ad-hoc-signed Seatbelt profile that denies filesystem and network access except the compiler toolchain, staged sources and a private per-run scratch directory (use `TMPDIR`; `/tmp` is not writable). In both cases the checkout, home directory and host environment are inaccessible, including during Template Haskell compilation. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
+On Linux, compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`. On macOS, they run under a bundled, ad-hoc-signed Seatbelt profile that denies filesystem and network access except the compiler toolchain, staged sources and a private per-run scratch directory (use `TMPDIR`; `/tmp` is not writable). Windows uses a Less Privileged AppContainer with no network capabilities, a minimal environment, read-only inputs and compiler files, and private scratch. Both compilation (including Template Haskell) and execution are sandboxed. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
 
-The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there.
+The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there. The Windows job limits the whole process tree to 2 GiB of committed memory, 30 user-mode CPU seconds, and 32 active processes. Windows does not impose a scratch disk quota.
 
 To run the tests locally, install the peer dependencies with `bun install` and run `bun test`.
