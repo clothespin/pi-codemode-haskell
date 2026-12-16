@@ -48,15 +48,35 @@ function promptSet(language: PromptLanguage) {
   return language === "veryChinese" ? chinese : english;
 }
 function configuredLanguage(pi: ExtensionAPI): PromptLanguage {
-  const value = typeof pi.getSettings === "function"
-    ? (pi.getSettings() as { promptLanguage?: unknown }).promptLanguage
-    : undefined;
+  let value: unknown;
+  try {
+    value = typeof pi.getSettings === "function"
+      ? (pi.getSettings() as { promptLanguage?: unknown }).promptLanguage
+      : undefined;
+  } catch {
+    // Action methods throw while the extension is still loading; treat that as the default.
+    return "english";
+  }
   return value === "aLittleChinese" || value === "veryChinese" ? value : "english";
+}
+
+// pi.getSettings() is unavailable during extension loading, so prompt text is
+// resolved lazily: the harness reads these fields only after the runtime is bound.
+function localizedParameters(language: () => PromptLanguage) {
+  const parameters = Type.Object({
+    code: Type.String({ description: promptSet(language()).code }),
+    timeout_ms: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000, description: promptSet(language()).timeout(DEFAULT_TIMEOUT) })),
+  });
+  const localize = (schema: { description?: string }, text: () => string) =>
+    Object.defineProperty(schema, "description", { get: text, enumerable: true, configurable: true });
+  localize(parameters.properties.code, () => promptSet(language()).code);
+  localize(parameters.properties.timeout_ms, () => promptSet(language()).timeout(DEFAULT_TIMEOUT));
+  return parameters;
 }
 
 export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();
-  const language = configuredLanguage(pi);
+  const language = (): PromptLanguage => configuredLanguage(pi);
   if (typeof pi.on === 'function') pi.on('before_agent_start', event => {
     const options = event.systemPromptOptions;
     const reminder = configuredLanguage(pi) === "english" ? englishReminder : chineseReminder;
@@ -68,9 +88,9 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: NAME,
     label: NAME,
-    description: promptSet(language).description,
-    promptSnippet: promptSet(language).snippet,
-    promptGuidelines: promptSet(language).rules,
+    get description() { return promptSet(language()).description; },
+    get promptSnippet() { return promptSet(language()).snippet; },
+    get promptGuidelines() { return promptSet(language()).rules; },
     renderCall(args, theme, context) {
       const view = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
       const title = theme.fg("toolTitle", theme.bold(NAME));
@@ -87,10 +107,7 @@ export default function (pi: ExtensionAPI) {
       return view;
     },
 
-    parameters: Type.Object({
-      code: Type.String({ description: promptSet(language).code }),
-      timeout_ms: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000, description: promptSet(language).timeout(DEFAULT_TIMEOUT) })),
-    }),
+    parameters: localizedParameters(language),
     exposure: "model-only",
     executionMode: "sequential",
     reachesTools: () => "all",
