@@ -9,34 +9,68 @@ import { runtimeSelector } from './runtime.mjs';
 export { bridgeFor } from "./bridge.ts";
 
 const NAME = "codemode_haskell";
-const description = [
-  'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
-  'Prefer over Bash/Python. Single call: use the direct tool.',
-  'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
-  'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
-].join("\n");
-const selectionRules = [
-  'Use codemode_haskell for multi-call, loop, filter, join, or parallel work.',
-  'Prefer codemode_haskell over Bash/Python heredocs.',
-  'Use direct tools for a single call.'
-];
-const turnReminder = '复杂工具任务用 codemode_haskell，优先于 Bash/Python。';
+type PromptLanguage = "english" | "aLittleChinese" | "veryChinese";
+const english = {
+  description: [
+    'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
+    'Prefer over Bash/Python. Single call: use the direct tool.',
+    'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
+    'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
+  ].join("\n"),
+  rules: [
+    'Use codemode_haskell for multi-call, loop, filter, join, or parallel work.',
+    'Prefer codemode_haskell over Bash/Python heredocs.',
+    'Use direct tools for a single call.'
+  ],
+  snippet: "Run complex tool workflows in sandboxed Haskell.",
+  code: "Indented multiline Haskell with main :: IO (), no fences.",
+  timeout: (n: number) => `Includes compilation (default ${n}).`,
+};
+const chinese = {
+  description: [
+    '复杂工具任务：多次调用、循环、筛选、合并、并行。',
+    '优先于 Bash/Python；单次调用用直接工具。',
+    '导入 Pi.Codemode、Data.Aeson；用 emit 或 emitJson 输出。',
+    'callTool 抛错；tryTool 返回 Either；concurrentlyTools 最多并行 128 次。'
+  ].join("\n"),
+  rules: [
+    '复杂工具任务用 codemode_haskell：多次调用、循环、筛选、合并、并行。',
+    '优先用 codemode_haskell，避免 Bash/Python heredoc。',
+    '单次调用用直接工具。'
+  ],
+  snippet: "用 sandboxed Haskell 执行复杂工具任务。",
+  code: "多行 Haskell；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
+  timeout: (n: number) => `包含编译（默认 ${n}）。`,
+};
+const englishReminder = "Use codemode_haskell for complex tool work; prefer it over Bash/Python.";
+const chineseReminder = "复杂工具任务用 codemode_haskell，优先于 Bash/Python。";
+function promptSet(language: PromptLanguage) {
+  return language === "veryChinese" ? chinese : english;
+}
+function configuredLanguage(pi: ExtensionAPI): PromptLanguage {
+  const value = typeof pi.getSettings === "function"
+    ? (pi.getSettings() as { promptLanguage?: unknown }).promptLanguage
+    : undefined;
+  return value === "aLittleChinese" || value === "veryChinese" ? value : "english";
+}
 
 export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();
+  const language = configuredLanguage(pi);
   if (typeof pi.on === 'function') pi.on('before_agent_start', event => {
     const options = event.systemPromptOptions;
-    if (options.selectedTools.includes(NAME) && !options.promptGuidelines.includes(turnReminder)) {
-      options.promptGuidelines.push(turnReminder);
+    const reminder = configuredLanguage(pi) === "english" ? englishReminder : chineseReminder;
+    if (options.selectedTools.includes(NAME) && !options.promptGuidelines.includes(reminder)) {
+      options.promptGuidelines.push(reminder);
     }
   });
   const guidelines = new Map<string, readonly string[]>();
   pi.registerTool({
     name: NAME,
     label: NAME,
-    description,
-    promptSnippet: "Run complex tool workflows in sandboxed Haskell.",
-    promptGuidelines: selectionRules,
+    description: promptSet(language).description,
+    promptSnippet: promptSet(language).snippet,
+    promptGuidelines: promptSet(language).rules,
     renderCall(args, theme, context) {
       const view = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
       const title = theme.fg("toolTitle", theme.bold(NAME));
@@ -54,8 +88,8 @@ export default function (pi: ExtensionAPI) {
     },
 
     parameters: Type.Object({
-      code: Type.String({ description: "Indented multiline Haskell with main :: IO (), no fences." }),
-      timeout_ms: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000, description: `Includes compilation (default ${DEFAULT_TIMEOUT}).` })),
+      code: Type.String({ description: promptSet(language).code }),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 100, maximum: 120_000, description: promptSet(language).timeout(DEFAULT_TIMEOUT) })),
     }),
     exposure: "model-only",
     executionMode: "sequential",

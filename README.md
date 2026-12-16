@@ -28,6 +28,14 @@ For a permanent install, run `pi install "$PWD"` here and restart Pi. The extens
 
 > Use codemode_haskell to read README.md and package.json concurrently and show only the first line of each.
 
+Set the prompt language in `~/.pi/agent/settings.json` or the trusted project `.pi/settings.json`:
+
+```json
+{"promptLanguage":"english"}
+```
+
+Choices: `english` (English startup + English turn reminder; default), `aLittleChinese` (English startup + Simplified Chinese turn reminder), or `veryChinese` (Simplified Chinese for both). The setting is read when the extension loads; restart or reload Pi after changing it.
+
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
 
 ### Windows setup

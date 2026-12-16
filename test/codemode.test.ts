@@ -40,6 +40,23 @@ test("explains when to use Haskell orchestration", () => {
   expect(systemPromptOptions.promptGuidelines).toEqual([expect.stringContaining("codemode_haskell")]);
 });
 
+test("selects the configured prompt language", () => {
+  const registrations: any[] = [];
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    getSettings: () => ({ promptLanguage: "aLittleChinese" }),
+  } as unknown as ExtensionAPI);
+  expect(registrations[0].description).toContain("Use for complex tool work");
+  expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
+  const veryChinese: any[] = [];
+  registerExtension({
+    registerTool: (tool: unknown) => veryChinese.push(tool),
+    getSettings: () => ({ promptLanguage: "veryChinese" }),
+  } as unknown as ExtensionAPI);
+  expect(veryChinese[0].description).toContain("复杂工具任务");
+  expect(veryChinese[0].promptSnippet).toContain("执行复杂工具任务");
+});
+
 test("runs Haskell and emits filtered Unicode output", async () => {
   const result = await runHaskell(prelude + `main = do
   emit "λ"
