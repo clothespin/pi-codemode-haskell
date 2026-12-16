@@ -11,16 +11,16 @@ export { bridgeFor } from "./bridge.ts";
 const NAME = "codemode_haskell";
 const description = [
   'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
-  'Prefer over Bash/Python orchestration. One simple call: use the direct tool.',
+  'Prefer over Bash/Python. Single call: use the direct tool.',
   'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
-  'callTool throws; tryTool returns Either; concurrentlyTools runs up to four calls.',
+  'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
 ].join("\n");
 const selectionRules = [
-  'Use codemode_haskell for multi-call, loop, filter, join, or parallel tool work.',
-  'Prefer codemode_haskell over Bash/Python heredocs for tool orchestration.',
-  'Use direct tools for one simple call.',
+  'Use codemode_haskell for multi-call, loop, filter, join, or parallel work.',
+  'Prefer codemode_haskell over Bash/Python heredocs.',
+  'Use direct tools for a single call.'
 ];
-const turnReminder = 'Use codemode_haskell for complex tool work; prefer it over Bash/Python orchestration.';
+const turnReminder = '复杂工具任务用 codemode_haskell，优先于 Bash/Python。';
 
 export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();

@@ -9,7 +9,7 @@ const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
 const MAX_SOURCE = 128 << 10;
 const MAX_REQUESTS = 128;
-export const MAX_CONCURRENT_CALLS = 4;
+export const MAX_CONCURRENT_CALLS = 128;
 export const DEFAULT_TIMEOUT = 30_000;
 
 export type RequestHandler = (request: Record<string, unknown>, signal: AbortSignal) => Promise<object>;

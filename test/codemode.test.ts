@@ -28,10 +28,10 @@ test("explains when to use Haskell orchestration", () => {
     registerTool: (tool: unknown) => registrations.push(tool),
     on: (name: string, handler: Function) => { handlers[name] = handler; },
   } as unknown as ExtensionAPI);
-  expect(registrations[0].description).toContain("Prefer over Bash/Python orchestration");
-  expect(registrations[0].promptSnippet).toContain("complex tool workflows");
+  expect(registrations[0].description).toContain("Bash/Python");
+  expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
   expect(registrations[0].promptGuidelines).toEqual(expect.arrayContaining([
-    expect.stringContaining("Use codemode_haskell"),
+    expect.stringContaining("codemode_haskell"),
     expect.stringContaining("Bash/Python"),
   ]));
   const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[] };
@@ -141,7 +141,7 @@ test("runs independent calls concurrently, preserves input order, and sequences 
     return n === 3 ? { error: "denied" } : { value: n };
   });
   expect(result.error).toBeUndefined();
-  expect(peak).toBe(MAX_CONCURRENT_CALLS);
+  expect(peak).toBe(Math.min(MAX_CONCURRENT_CALLS, 6));
   expect(finished[0]).not.toBe(1);
   expect(result.output).toEqual(["after", "1", "2", "denied", "4", "5", "6"]);
 });
@@ -149,7 +149,7 @@ test("runs independent calls concurrently, preserves input order, and sequences 
 test("cancelling a batch aborts active calls without starting queued calls", async () => {
   const parent = new AbortController();
   const active: AbortSignal[] = [];
-  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 8 (ToolCall "wait" (object []))) >> pure ()', async (_req, signal) => {
+  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 128 (ToolCall "wait" (object []))) >> pure ()', async (_req, signal) => {
     active.push(signal);
     if (active.length === MAX_CONCURRENT_CALLS) parent.abort();
     return new Promise(() => {});

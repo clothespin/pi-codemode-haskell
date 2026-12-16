@@ -102,7 +102,7 @@ main = do
 
 - Discover tools with `listTools` and `describeTool name`. Keep the tools you need active. Neither codemode runner can be nested.
 - Use `callTool name args` in `do` order for dependent steps. It returns an Aeson `Value` (structured data or text). Use `tryTool` to handle failures as `Left` instead of stopping.
-- `concurrentlyTools` runs up to four independent calls at once and returns `Either Text Value` results in input order. Don't share the bridge across Haskell threads.
+- `concurrentlyTools` runs up to 128 independent calls at once and returns `Either Text Value` results in input order. Pi allows at most 128 tool/discovery requests per script, so batches above that size are rejected before dispatch. Don't share the bridge across Haskell threads.
 - Use `emit` for text and `emitJson` for JSON. Standard input and output belong to the bridge; use stderr for diagnostics.
 
 ## Isolation and limits
