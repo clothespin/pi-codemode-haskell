@@ -32,8 +32,14 @@ static void put(const char *file, const char *value) {
 static void bind_ro(const char *src, const char *dest, int dir) {
     if (dir) CHECK(mkdir(dest, 0755));
     else CHECK(close(creat(dest, 0600)));
-    CHECK(mount(src, dest, NULL, MS_BIND, NULL));
-    CHECK(mount(NULL, dest, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL));
+    if (mount(src, dest, NULL, MS_BIND, NULL) < 0) {
+        fprintf(stderr, "sandbox: bind mount %s -> %s: %s\n", src, dest, strerror(errno));
+        _exit(125);
+    }
+    if (mount(NULL, dest, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL) < 0) {
+        fprintf(stderr, "sandbox: remount %s read-only: %s\n", dest, strerror(errno));
+        _exit(125);
+    }
 }
 
 static void limit(int resource, rlim_t value) {
