@@ -13,14 +13,14 @@ const bridge = fileURLToPath(new URL('../haskell/Pi/Codemode.hs', import.meta.ur
 const runtimes = {
   x64: {
     file: 'ghc-linux-x64.tar.xz',
-    digest: '9ef7e4c83f1f04d1e022e5b9dc04a49304b9dae6602fcbf4de7194c1c3907327',
+    digest: '1057d4f43726d05848f3567001734f7e82316009facaf9173927a14ff4c52336',
   },
   arm64: {
     file: 'ghc-linux-arm64.tar.xz',
-    digest: '17f33bfc5aa0591062538700430f54be73d79d299e10465f392d1faa13b5c0ae',
+    digest: '8a41877fe88134bea5bf5717c66645abd1a3ad54492097d26067021fb3750d3b',
   },
 };
-const releaseUrl = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-1';
+const releaseUrl = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-2';
 export function runtimeInfo(platform = process.platform, arch = process.arch) {
   if (platform !== 'linux') return null;
   const info = runtimes[arch];
