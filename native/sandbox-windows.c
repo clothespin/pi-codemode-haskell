@@ -137,12 +137,34 @@ static BOOL appcontainer_token(void) {
     return ok && value != 0;
 }
 
-static int worker(const WCHAR *scratch, const WCHAR *source, const WCHAR *ghc, const WCHAR *db) {
+static int worker(const WCHAR *scratch, const WCHAR *source, const WCHAR *ghc, const WCHAR *db, BOOL interactive) {
     if (!appcontainer_token()) return fail("worker requires an AppContainer", ERROR_ACCESS_DENIED);
-    WCHAR executable[MAX_PATH], command[3 * MAX_PATH + 256];
-    if (!path(executable, scratch, L"run.exe")) return fail("resolve script executable", GetLastError());
+    WCHAR executable[MAX_PATH], command[6 * MAX_PATH + 512];
     STARTUPINFOW startup = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES };
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    if (interactive) {
+        startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        int n = swprintf(command, ARRAYSIZE(command),
+            L"\"%ls\" -B" DRIVE L"\\lib -ignore-dot-ghci -package-env - -package-db \"%ls\" -package aeson -i.. --interactive",
+            ghc, db);
+        if (n < 0) return fail("interactive command line too long", ERROR_FILENAME_EXCED_RANGE);
+        PROCESS_INFORMATION process;
+        if (!CreateProcessW(ghc, command, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                NULL, scratch, &startup, &process)) return fail("start GHCi", GetLastError());
+        CloseHandle(process.hThread);
+        DWORD status = WaitForSingleObject(process.hProcess, INFINITE), code = 0;
+        BOOL got_status = status == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &code);
+        DWORD error = GetLastError();
+        CloseHandle(process.hProcess);
+        if (!got_status) return fail("read GHCi exit status", error);
+        if (code != 0) {
+            fprintf(stderr, "GHCi exited 0x%08lx\n", code);
+            return 1;
+        }
+        return 0;
+    }
+    if (!path(executable, scratch, L"run.exe")) return fail("resolve script executable", GetLastError());
     /* GHC diagnostics must not be consumed as protocol frames. */
     startup.hStdOutput = startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     for (int compile = 1; compile >= 0; --compile) {
@@ -181,7 +203,7 @@ static BOOL drain_job(HANDLE job) {
     return FALSE;
 }
 
-static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, WCHAR *store, DWORD host_pid) {
+static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, WCHAR *store, DWORD host_pid, BOOL interactive, const WCHAR *work_root) {
     DWORD session;
     USEROBJECTFLAGS flags;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session ||
@@ -207,7 +229,8 @@ static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, W
         swprintf(profile, ARRAYSIZE(profile), L"PiHaskell-%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
             id.Data1, id.Data2, id.Data3, id.Data4[0], id.Data4[1], id.Data4[2], id.Data4[3],
             id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]) < 0 ||
-        swprintf(root, MAX_PATH, L"%ls%ls", temp, profile) < 0 || !path(staged, root, L"input") ||
+        swprintf(root, MAX_PATH, L"%ls%ls", interactive && work_root ? work_root : temp, interactive && work_root ? L"" : profile) < 0 ||
+        wcslen(root) >= MAX_PATH - 32 || !path(staged, root, L"input") ||
         !path(scratch, staged, L"scratch") || !path(program, staged, L"sandbox.exe") || !path(source, staged, L"Main.hs") ||
         !path(module_dir, staged, L"Pi") || !path(module, module_dir, L"Codemode.hs") ||
         swprintf(ghc, MAX_PATH, DRIVE L"\\bin\\ghc-%ls.exe", version) < 0 ||
@@ -260,8 +283,10 @@ static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, W
     EXPECT(rc == ERROR_SUCCESS, "grant scratch write access", rc);
     rc = low_label(scratch);
     EXPECT(rc == ERROR_SUCCESS, "label scratch Low integrity", rc);
-    CHECK(CreateDirectoryW(module_dir, NULL) && CopyFileW(bridge, module, TRUE) && CopyFileW(input, source, TRUE) &&
-        CopyFileW(self, program, TRUE), "stage Haskell inputs and sandbox worker");
+    if (*bridge) {
+        CHECK(CreateDirectoryW(module_dir, NULL) && CopyFileW(bridge, module, TRUE), "stage Haskell bridge input");
+    }
+    CHECK(CopyFileW(input, source, TRUE) && CopyFileW(self, program, TRUE), "stage Haskell inputs and sandbox worker");
     granted = TRUE;
     rc = access_rule(runtime, sid, GRANT_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE);
     EXPECT(rc == ERROR_SUCCESS, "grant prepared compiler read access", rc);
@@ -270,7 +295,8 @@ static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, W
     CHECK(job, "create sandbox job");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY |
-        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_TIME;
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    if (!interactive) limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_TIME;
     limits.JobMemoryLimit = (SIZE_T)2 * 1024 * 1024 * 1024;
     limits.BasicLimitInformation.ActiveProcessLimit = 32;
     limits.BasicLimitInformation.PerJobUserTimeLimit.QuadPart = 30LL * 10000000;
@@ -302,7 +328,7 @@ static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, W
         &job, sizeof(job), NULL, NULL), "attach sandbox job at process creation");
     static WCHAR environment[7 * (MAX_PATH + 16) + 1], command[6 * MAX_PATH + 32];
     CHECK(private_environment(environment, scratch), "construct minimal sandbox environment");
-    EXPECT(swprintf(command, ARRAYSIZE(command), L"\"%ls\" --worker \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
+    EXPECT(swprintf(command, ARRAYSIZE(command), interactive ? L"\"%ls\" --worker --interactive \"%ls\" \"%ls\" \"%ls\" \"%ls\"" : L"\"%ls\" --worker \"%ls\" \"%ls\" \"%ls\" \"%ls\"",
         program, scratch, source, ghc, db) > 0, "format worker command line", ERROR_FILENAME_EXCED_RANGE);
     if (WaitForSingleObject(owner, 0) == WAIT_OBJECT_0 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES) goto done;
     CHECK(CreateProcessW(program, command, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
@@ -320,7 +346,7 @@ static int launch(WCHAR *input, WCHAR *bridge, WCHAR *runtime, WCHAR *version, W
         }
         if (wait == WAIT_OBJECT_0 + 1 || GetFileAttributesW(cancel) != INVALID_FILE_ATTRIBUTES) { result = 1; break; }
         CHECK(wait == WAIT_TIMEOUT, "wait for LPAC worker");
-        EXPECT(GetTickCount64() < deadline, "native sandbox deadline exceeded", WAIT_TIMEOUT);
+        EXPECT(interactive || GetTickCount64() < deadline, "native sandbox deadline exceeded", WAIT_TIMEOUT);
     }
 
 done:
@@ -353,7 +379,12 @@ done:
 }
 
 int wmain(int argc, WCHAR **argv) {
-    if (argc == 6 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2], argv[3], argv[4], argv[5]);
-    if (argc == 7) return launch(argv[1], argv[2], argv[3], argv[4], argv[5], wcstoul(argv[6], NULL, 10));
+    if (argc == 2 && wcscmp(argv[1], L"--probe-interactive") == 0) return 0;
+    if (argc == 6 && wcscmp(argv[1], L"--worker") == 0) return worker(argv[2], argv[3], argv[4], argv[5], FALSE);
+    if (argc == 7 && wcscmp(argv[1], L"--worker") == 0 && wcscmp(argv[2], L"--interactive") == 0)
+        return worker(argv[3], argv[4], argv[5], argv[6], TRUE);
+    if (argc == 7) return launch(argv[1], argv[2], argv[3], argv[4], argv[5], wcstoul(argv[6], NULL, 10), FALSE, NULL);
+    if (argc == 9 && wcscmp(argv[7], L"--interactive") == 0 && *argv[8])
+        return launch(argv[1], argv[2], argv[3], argv[4], argv[5], wcstoul(argv[6], NULL, 10), TRUE, argv[8]);
     return fail("expected source, bridge, prepared runtime, compiler version, Cabal store entry, Pi PID", ERROR_INVALID_PARAMETER);
 }

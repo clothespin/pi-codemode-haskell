@@ -22,7 +22,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-type SandboxOptions = { interactive?: boolean; bridge?: string };
+type SandboxOptions = { interactive?: boolean; bridge?: string; workDir?: string };
 type SandboxLauncher = (source: string, runtime?: string, options?: SandboxOptions) => {
   child: ChildProcessWithoutNullStreams;
   kill: () => void;
@@ -152,13 +152,16 @@ class GhciWorker {
   private constructor(startSandbox: SandboxLauncher, dir: string, source: string, runtime: string | undefined, code: string) {
     this.dir = dir;
     this.source = source;
+    const win = process.platform === "win32";
     const darwin = process.platform === "darwin";
-    this.loadPath = darwin ? "../Main.hs" : "Main.hs";
-    this.resetCwd = darwin ? join(dir, "work", "tmp") : "/work";
-    this.cleanupDir = darwin ? join(dir, "work", "tmp") : "/tmp";
-    this.jobSource = darwin ? join(dir, "work", "Main.hs") : source;
+    const winRoot = win ? join(dir, "win") : "";
+    this.loadPath = win || darwin ? "../Main.hs" : "Main.hs";
+    this.resetCwd = win ? join(winRoot, "input", "scratch") : darwin ? join(dir, "work", "tmp") : "/work";
+    this.cleanupDir = win ? join(winRoot, "input", "scratch") : darwin ? join(dir, "work", "tmp") : "/tmp";
+    this.jobSource = win ? join(winRoot, "input", "Main.hs") : darwin ? join(dir, "work", "Main.hs") : source;
     const options: SandboxOptions = { interactive: true };
     if (hasPrecompiledBridge(runtime)) options.bridge = "";
+    if (win) options.workDir = winRoot;
     const { child, kill } = startSandbox(source, runtime, options);
     this.child = child;
     this.killChild = kill;
@@ -243,11 +246,16 @@ class GhciWorker {
 
   async dispose() {
     this.killNow();
+    const limit = process.platform === "win32" ? 15_000 : 1000;
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 1000);
+      const timer = setTimeout(resolve, limit);
       this.childClosed.then(() => { clearTimeout(timer); resolve(); });
     });
-    await rm(this.dir, { recursive: true, force: true });
+    try {
+      await rm(this.dir, { recursive: true, force: true });
+    } catch (e) {
+      if (process.platform !== "win32") throw e;
+    }
   }
 
   private send(line: string) {
@@ -301,7 +309,9 @@ class GhciWorker {
 
   private async writeSource(code: string) {
     const content = DEFAULT_PRAGMAS + code;
-    if (process.platform === "darwin") {
+    if (process.platform === "win32") {
+      await writeFile(this.jobSource, content);
+    } else if (process.platform === "darwin") {
       try { await chmod(this.jobSource, 0o600); } catch { /* The launcher creates it before the prompt. */ }
       await writeFile(this.jobSource, content, { mode: 0o600 });
       await chmod(this.jobSource, 0o444);
@@ -312,8 +322,7 @@ class GhciWorker {
 
   private async cleanup(signal: AbortSignal) {
     await this.command("import qualified System.Directory as PiCodemodeDir", signal);
-    const dir = haskellString(this.cleanupDir);
-    const expression = `PiCodemodeDir.setCurrentDirectory ${haskellString(this.resetCwd)} >> (PiCodemodeDir.listDirectory ${dir} >>= mapM_ (\\name -> PiCodemodeDir.removePathForcibly (${dir} ++ "/" ++ name)))`;
+    const expression = `PiCodemodeDir.getTemporaryDirectory >>= (\\__tmp -> PiCodemodeDir.setCurrentDirectory __tmp >> (PiCodemodeDir.listDirectory "." >>= mapM_ PiCodemodeDir.removePathForcibly) >> PiCodemodeDir.setCurrentDirectory ${haskellString(this.cleanupDir)} >> (PiCodemodeDir.listDirectory "." >>= mapM_ PiCodemodeDir.removePathForcibly) >> PiCodemodeDir.setCurrentDirectory ${haskellString(this.resetCwd)})`;
     await this.command(expression, signal);
   }
 
@@ -713,6 +722,6 @@ export const runHaskell = createHaskellRunner((source, runtime, options) => {
 }, () => {
   if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
 }, {
-  interactive: process.platform !== "win32",
-  supportsInteractive: () => process.platform !== "win32" && spawnSync(launcher, ["--probe-interactive"], { env: {}, timeout: 2000, stdio: "ignore" }).status === 0,
+  interactive: true,
+  supportsInteractive: () => spawnSync(launcher, ["--probe-interactive"], { timeout: 2000, stdio: "ignore" }).status === 0,
 });

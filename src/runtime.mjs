@@ -82,7 +82,7 @@ function darwinToolchain() {
 export function sandboxArgs(source, runtime, options = {}) {
   const bridgePath = options.bridge ?? bridge;
   const interactive = options.interactive ? '--interactive' : '';
-  if (process.platform === 'win32') return windowsSandboxArgs(source, bridgePath);
+  if (process.platform === 'win32') return windowsSandboxArgs(source, bridgePath, undefined, options);
   if (process.platform === 'darwin') {
     const tool = darwinToolchain();
     const args = [source, bridgePath, tool.ghc, tool.packageDb, tool.libdir];

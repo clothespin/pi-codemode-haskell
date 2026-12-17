@@ -93,6 +93,37 @@ try {
   assert.equal(completed.error, undefined, completed.stderr);
   assert.deepEqual(completed.output, ['{"reply":7}', "λ"]);
 
+  const scratch = await runHaskell(`{-# LANGUAGE OverloadedStrings #-}
+import Pi.Codemode
+import System.Environment (setEnv)
+import System.Directory (getTemporaryDirectory, setCurrentDirectory)
+import System.IO (writeFile)
+main = do
+  t <- getTemporaryDirectory
+  writeFile (t ++ "/marker") "private"
+  setEnv "CODEMODE_LEAK" "yes"
+  setCurrentDirectory ".."
+  emit "mutated"`, handle, undefined, 60_000);
+  assert.equal(scratch.error, undefined, scratch.stderr);
+  assert.deepEqual(scratch.output, ["mutated"]);
+
+  const isolation = await runHaskell(`{-# LANGUAGE OverloadedStrings #-}
+import Pi.Codemode
+import Data.Aeson (toJSON)
+import System.Environment (lookupEnv)
+import System.Directory (getTemporaryDirectory, doesFileExist, getCurrentDirectory)
+import System.IO.Error (tryIOError)
+main = do
+  t <- getTemporaryDirectory
+  marker <- doesFileExist (t ++ "/marker")
+  leak <- lookupEnv "CODEMODE_LEAK"
+  cwd <- getCurrentDirectory
+  source <- tryIOError (appendFile "../Main.hs" "-- forbidden")
+  emitJson (toJSON (marker, leak, cwd /= "C:\\\\", either (const True) (const False) source))`, handle, undefined, 60_000);
+  assert.equal(isolation.error, undefined, isolation.stderr);
+  assert.equal(isolation.stderr, "");
+  assert.equal(isolation.output[0], "[false,null,true,true]");
+
   const interrupted = await runHaskell(`{-# LANGUAGE OverloadedStrings #-}
 import Data.Aeson
 import Pi.Codemode

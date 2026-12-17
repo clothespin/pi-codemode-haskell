@@ -8,7 +8,7 @@ Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unpriv
 
 On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`; the bundled runtime includes a precompiled `Pi.Codemode` package. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
 
-On Linux and macOS, Pi keeps one warm sandboxed GHCi worker per process and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
+On Linux, macOS, and Windows, Pi keeps one warm sandboxed GHCi worker per process and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
 
 On macOS, install Xcode or the Command Line Tools (`xcode-select --install`). Use GHCup or Homebrew to install GHC and Cabal, then install Aeson 2.x for that compiler. With Homebrew, run
 
@@ -75,7 +75,7 @@ Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core 
    pi -e ./src/extension.ts --tools +codemode_haskell
    ```
 
-   Preparation builds Aeson once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher temporarily grants its per-run sandbox read/execute access to that directory and maps it to `X:` only in your logon session.
+   Preparation builds Aeson and the precompiled `Pi.Codemode` package once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher grants its sandbox read/execute access to that directory and maps it to `X:` only in your logon session while the sandboxed worker is running.
 
 ## Why Haskell? Stop at the first match
 
@@ -141,6 +141,6 @@ main = do
 
 On Linux, compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`. On macOS, they run under a bundled, ad-hoc-signed Seatbelt profile that denies filesystem and network access except the compiler toolchain, staged sources and a private per-run scratch directory (use `TMPDIR`; `/tmp` is not writable). Windows uses a Less Privileged AppContainer with no network capabilities, a minimal environment, read-only inputs and compiler files, and private scratch. Both compilation (including Template Haskell) and execution are sandboxed. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
 
-The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there. The Windows job limits the whole process tree to 2 GiB of committed memory, 30 user-mode CPU seconds, and 32 active processes. Windows does not impose a scratch disk quota.
+The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there. The Windows job limits the whole process tree to 2 GiB of committed memory and 32 active processes; the warm worker relies on the wall-clock deadline rather than an aggregate CPU limit. Windows does not impose a scratch disk quota.
 
 To run the tests locally, install the peer dependencies with `bun install` and run `bun test`.

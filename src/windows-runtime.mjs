@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, parse } from 'node:path';
 
-export function windowsSandboxArgs(source, bridge, configured = process.env.PI_HASKELL_WINDOWS_RUNTIME) {
+export function windowsSandboxArgs(source, bridge, configured = process.env.PI_HASKELL_WINDOWS_RUNTIME, options = {}) {
   if (process.arch !== 'x64') throw new Error('Native Windows codemode currently requires x86-64');
   if (!configured || !isAbsolute(configured)) {
     throw new Error('Set PI_HASKELL_WINDOWS_RUNTIME to an absolute path to a dedicated, prepared Windows GHC runtime');
@@ -12,13 +12,23 @@ export function windowsSandboxArgs(source, bridge, configured = process.env.PI_H
   let manifest;
   try { manifest = JSON.parse(readFileSync(join(root, '.pi-codemode-windows.json'), 'utf8')); }
   catch { throw new Error('Windows GHC runtime is not prepared; see README for setup'); }
-  const { version, store } = manifest ?? {};
+  const { version, store, bridge: bridgePackage } = manifest ?? {};
   if (typeof version !== 'string' || !/^\d+(\.\d+)+$/.test(version) || typeof store !== 'string' ||
       !new RegExp(`^ghc-${version.replaceAll('.', '\\.')}(-[a-f0-9]+)?$`).test(store) ||
       !existsSync(join(root, 'bin', `ghc-${version}.exe`)) || !existsSync(join(root, 'pi-deps', store, 'package.db', 'package.cache'))) {
     throw new Error('Prepared Windows GHC runtime is missing its matching compiler or Aeson package database');
   }
-  return [source, bridge, root, version, store, String(process.pid)];
+  const hasBridgePackage = bridgePackage === 'pi-codemode-0.1.0' &&
+    existsSync(join(root, 'pi-deps', store, 'package.db', 'pi-codemode-0.1.0.conf')) &&
+    existsSync(join(root, 'pi-deps', store, 'pi-codemode-0.1.0', 'Pi', 'Codemode.hi'));
+  const args = [source, hasBridgePackage ? '' : bridge, root, version, store, String(process.pid)];
+  if (options.interactive) {
+    if (typeof options.workDir !== 'string' || !isAbsolute(options.workDir)) {
+      throw new Error('Interactive Windows workers require an absolute work directory');
+    }
+    args.push('--interactive', options.workDir);
+  }
+  return args;
 }
 
 export function startWindowsSandbox(exe, args) {
