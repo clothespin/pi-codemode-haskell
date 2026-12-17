@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Vampire/setup-wsl@f40fb59d850112c9a292b0218bca8271305b9127 # v5.0.0
         with:
-          distribution: Debian
+          distribution: Ubuntu-24.04
           wsl-version: 2
           additional-packages: git curl ca-certificates unzip xz-utils ghc libghc-aeson-dev
           wsl-shell-user: pi-test
