@@ -9,6 +9,10 @@ const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
 const MAX_SOURCE = 128 << 10;
 const MAX_REQUESTS = 128;
+// Idiomatic Haskell JSON code expects OverloadedStrings; ExtendedDefaultRules
+// keeps unannotated string literals (e.g. `length "abc"`) unambiguous. The
+// LINE pragma maps diagnostics back to the user's own line numbers.
+const DEFAULT_PRAGMAS = '{-# LANGUAGE OverloadedStrings #-}\n{-# LANGUAGE ExtendedDefaultRules #-}\n{-# LINE 1 "Main.hs" #-}\n';
 export const MAX_CONCURRENT_CALLS = 128;
 export const DEFAULT_TIMEOUT = 30_000;
 
@@ -80,7 +84,7 @@ async function run(startSandbox: SandboxLauncher, checkPlatform: () => void, cod
     if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
     dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
     const source = join(dir, "Main.hs");
-    await writeFile(source, code, { mode: 0o600 });
+    await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
     signal.throwIfAborted();
 
     // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.

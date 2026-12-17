@@ -34,27 +34,52 @@ test("explains when to use Haskell orchestration", () => {
     expect.stringContaining("codemode_haskell"),
     expect.stringContaining("Bash/Python"),
   ]));
+});
+
+test("injects a per-turn reminder when codemode_haskell is active", () => {
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: () => {},
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+  } as unknown as ExtensionAPI);
   const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[] };
-  handlers.before_agent_start({ systemPromptOptions }, {});
-  handlers.before_agent_start({ systemPromptOptions }, {});
-  expect(systemPromptOptions.promptGuidelines).toEqual([expect.stringContaining("codemode_haskell")]);
+  expect(handlers.before_agent_start({ systemPromptOptions }, {})).toEqual({
+    message: {
+      customType: "codemode_haskell_reminder",
+      content: expect.stringContaining("codemode_haskell"),
+      display: false,
+    },
+  });
+  expect(systemPromptOptions.promptGuidelines).toEqual([]);
+  expect(handlers.before_agent_start({
+    systemPromptOptions: { selectedTools: ["bash"], promptGuidelines: [] },
+  }, {})).toBeUndefined();
 });
 
 test("selects the configured prompt language", () => {
   const registrations: any[] = [];
+  const littleChineseHandlers: Record<string, Function> = {};
   registerExtension({
     registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { littleChineseHandlers[name] = handler; },
     getSettings: () => ({ promptLanguage: "aLittleChinese" }),
   } as unknown as ExtensionAPI);
   expect(registrations[0].description).toContain("Use for complex tool work");
   expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
+  const reminder = (handlers: Record<string, Function>) => handlers.before_agent_start({
+    systemPromptOptions: { selectedTools: ["codemode_haskell"], promptGuidelines: [] },
+  }, {}).message.content;
+  expect(reminder(littleChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
   const veryChinese: any[] = [];
+  const veryChineseHandlers: Record<string, Function> = {};
   registerExtension({
     registerTool: (tool: unknown) => veryChinese.push(tool),
+    on: (name: string, handler: Function) => { veryChineseHandlers[name] = handler; },
     getSettings: () => ({ promptLanguage: "veryChinese" }),
   } as unknown as ExtensionAPI);
   expect(veryChinese[0].description).toContain("复杂工具任务");
   expect(veryChinese[0].promptSnippet).toContain("执行复杂工具任务");
+  expect(reminder(veryChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
 });
 
 test("runs Haskell and emits filtered Unicode output", async () => {
@@ -106,6 +131,25 @@ test("reports compile errors, without running any calls", async () => {
   const result = await runHaskell(prelude + "main = undefinedName", unexpected);
   expect(result.error).toBeDefined();
   expect(result.stderr).toContain("undefinedName");
+});
+
+test("compiles idiomatic Aeson code without pragmas or extra imports", async () => {
+  const result = await runHaskell(`import Pi.Codemode
+import Data.Aeson
+
+main :: IO ()
+main = do
+  r <- callTool "echo" (object ["command" .= ("hi" :: String), "timeout" .= (30 :: Int)])
+  emit r
+  emit (show (length "abc"))`, async req => ({ value: { echoed: req.args } }));
+  expect(result.error).toBeUndefined();
+  expect(result.stderr).toBe("");
+  expect(result.output).toEqual(['{"echoed":{"command":"hi","timeout":30}}', "3"]);
+});
+
+test("keeps original line numbers in diagnostics", async () => {
+  const result = await runHaskell("main = do\n  emit \"a\"\n  undefinedName", unexpected);
+  expect(result.stderr).toMatch(/Main\.hs:3:/);
 });
 
 test("has neither the checkout nor inherited environment", async () => {

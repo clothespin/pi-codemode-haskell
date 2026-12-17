@@ -78,11 +78,19 @@ export default function (pi: ExtensionAPI) {
   const selectRuntime = runtimeSelector();
   const language = (): PromptLanguage => configuredLanguage(pi);
   if (typeof pi.on === 'function') pi.on('before_agent_start', event => {
-    const options = event.systemPromptOptions;
+    if (!event.systemPromptOptions.selectedTools.includes(NAME)) return;
     const reminder = configuredLanguage(pi) === "english" ? englishReminder : chineseReminder;
-    if (options.selectedTools.includes(NAME) && !options.promptGuidelines.includes(reminder)) {
-      options.promptGuidelines.push(reminder);
-    }
+    // A prompt guideline is a static system-prompt rule that Pi sends only when
+    // the rules section changes. Return the reminder as a per-turn message right
+    // after the prompt so it stays salient on every turn instead of being buried
+    // among the system prompt rules.
+    return {
+      message: {
+        customType: "codemode_haskell_reminder",
+        content: reminder,
+        display: false,
+      },
+    };
   });
   const guidelines = new Map<string, readonly string[]>();
   pi.registerTool({
