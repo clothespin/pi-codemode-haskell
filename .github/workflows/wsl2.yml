@@ -32,10 +32,10 @@ jobs:
           curl --fail --silent --show-error --location https://bun.sh/install | bash
           export PATH="$HOME/.bun/bin:$PATH"
           bun install --ignore-scripts
-          bun -e 'import { runtimeSelector } from "./src/runtime.mjs";
+          bun -e 'import { runtimeSelector } from "./src/runtime.ts";
             await runtimeSelector(undefined, async () => { throw new Error("Expected system GHC"); })(console.error)'
           bun test
-          PI_HASKELL_TEST_RUNTIME="$(bun -e 'import { provision } from "./src/runtime.mjs";
+          PI_HASKELL_TEST_RUNTIME="$(bun -e 'import { provision } from "./src/runtime.ts";
             console.log(await provision(process.argv[1], console.error))' "$HOME/.cache/pi-codemode-haskell")"
           export PI_HASKELL_TEST_RUNTIME
           test -x "$PI_HASKELL_TEST_RUNTIME/usr/lib/ghc/bin/ghc"
