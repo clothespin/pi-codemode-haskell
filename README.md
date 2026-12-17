@@ -48,6 +48,20 @@ Choices: `english` (English startup + English turn reminder; default), `aLittleC
 
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
 
+### Windows with WSL2 (preview)
+
+From PowerShell, install or update WSL, then confirm your distro shows `VERSION 2` with `wsl --list --verbose`.
+
+```powershell
+wsl --install -d Debian
+wsl --update
+wsl --list --verbose
+```
+
+Open Debian and run the Linux versions of Pi and its runtime inside WSL as a regular user. Keep Pi, the extension, and its compiler cache on the distro’s Linux filesystem, such as under `~`. Install `tar` and `xz-utils` for the verified fallback, or use Debian’s `ghc` and `libghc-aeson-dev` packages for system GHC. Then run the `pi install` command above from the Linux shell.
+
+WSL2 needs a Linux kernel 5.9 or newer with unprivileged user namespaces and seccomp filtering enabled. Run `unshare --user --map-root-user true` from the distro to check the user namespace requirement. If it fails, check `wsl --list --verbose` and update WSL. With a custom kernel, check `CONFIG_USER_NS`, `CONFIG_SECCOMP`, `CONFIG_SECCOMP_FILTER`, and the distro’s user namespace policy. The launcher checks the remaining sandbox features when Pi first runs Haskell.
+
 ### Windows setup
 
 Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core x64 is the local test target; SSH, services, Session 0, and Windows ARM64 are not supported. The extension refuses to run if the sandbox check fails.
