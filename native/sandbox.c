@@ -29,12 +29,29 @@ static void put(const char *file, const char *value) {
     CHECK(close(fd));
 }
 
+static void hide_tree(const char *path) {
+    if (access(path, F_OK) != 0) return;
+    if (mount("tmpfs", path, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV, "size=1m") < 0) {
+        fprintf(stderr, "sandbox: hide %s: %s\n", path, strerror(errno));
+        _exit(125);
+    }
+}
+
 static void bind_ro(const char *src, const char *dest, int dir) {
     if (dir) CHECK(mkdir(dest, 0755));
     else CHECK(close(creat(dest, 0600)));
+    int recursive = 0;
     if (mount(src, dest, NULL, MS_BIND, NULL) < 0) {
-        fprintf(stderr, "sandbox: bind mount %s -> %s: %s\n", src, dest, strerror(errno));
-        _exit(125);
+        // WSL2 rejects some non-recursive binds; retry recursively and hide host-only submounts.
+        if (errno != EINVAL || mount(src, dest, NULL, MS_BIND | MS_REC, NULL) < 0) {
+            fprintf(stderr, "sandbox: bind mount %s -> %s: %s\n", src, dest, strerror(errno));
+            _exit(125);
+        }
+        recursive = 1;
+    }
+    if (recursive && dir && strcmp(dest, "usr/lib") == 0) {
+        hide_tree("usr/lib/wsl");
+        hide_tree("usr/lib/modules");
     }
     if (mount(NULL, dest, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL) < 0) {
         fprintf(stderr, "sandbox: remount %s read-only: %s\n", dest, strerror(errno));

@@ -12,7 +12,7 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-          additional-packages: git curl ca-certificates unzip xz-utils ghc libghc-aeson-dev strace
+          additional-packages: git curl ca-certificates unzip xz-utils ghc libghc-aeson-dev
           wsl-shell-user: pi-test
       - name: Verify WSL2 and stage the checkout on its Linux filesystem
         shell: wsl-bash -u root {0}
@@ -22,24 +22,6 @@ jobs:
           install -d -o pi-test -g "$(id -gn pi-test)" /home/pi-test/project
           git -c safe.directory="$PWD" archive HEAD |
             runuser -u pi-test -- tar -xf - -C /home/pi-test/project
-      - name: Inspect WSL2 mount layout
-        shell: wsl-bash {0}
-        run: |
-          ls -ld /usr /usr/bin /usr/lib /lib /usr/lib/ghc* /var/lib/ghc 2>&1 || true
-          findmnt -T /usr/lib -o TARGET,SOURCE,FSTYPE,OPTIONS || true
-          findmnt -T /usr/bin -o TARGET,SOURCE,FSTYPE,OPTIONS || true
-          grep -E ' /usr| /lib' /proc/self/mountinfo | head -20 || true
-          findmnt -R /usr/lib -o TARGET,SOURCE,FSTYPE,OPTIONS | head -30 || true
-          unshare --user --map-root-user --mount sh -c '
-            mkdir -p /tmp/b
-            for p in /usr/bin /usr/lib /usr/lib/ghc /usr/lib/x86_64-linux-gnu /usr/lib/locale /var/lib/ghc; do
-              mount --bind "$p" /tmp/b 2>/tmp/err; rc=$?; echo "bind $p=$rc $(cat /tmp/err | tr \n " ")"; umount /tmp/b 2>/dev/null || true
-            done
-            mount --rbind /usr/lib /tmp/b 2>/tmp/err; echo "rbind /usr/lib=$? $(cat /tmp/err | tr \n " ")"
-            umount -R /tmp/b 2>/dev/null || true
-            strace -f -e trace=mount -o /tmp/trace mount --bind /usr/lib /tmp/b 2>/tmp/err; echo "strace-bind=$? $(cat /tmp/err | tr \n " ")"
-            tail -5 /tmp/trace || true
-          '
       - name: Test both compiler paths as an unprivileged user
         shell: wsl-bash {0}
         run: |
