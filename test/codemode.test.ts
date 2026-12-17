@@ -36,24 +36,20 @@ test("explains when to use Haskell orchestration", () => {
   ]));
 });
 
-test("injects a per-turn reminder when codemode_haskell is active", () => {
+test("adds a system reminder section when codemode_haskell is active", () => {
   const handlers: Record<string, Function> = {};
   registerExtension({
     registerTool: () => {},
     on: (name: string, handler: Function) => { handlers[name] = handler; },
   } as unknown as ExtensionAPI);
-  const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[] };
-  expect(handlers.before_agent_start({ systemPromptOptions }, {})).toEqual({
-    message: {
-      customType: "codemode_haskell_reminder",
-      content: expect.stringContaining("codemode_haskell"),
-      display: false,
-    },
-  });
+  const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[], sections: {} as Record<string, string> };
+  expect(handlers.before_agent_start({ systemPromptOptions }, {})).toBeUndefined();
+  expect(systemPromptOptions.sections.codemode_haskell_reminder).toContain("codemode_haskell");
+  expect(systemPromptOptions.sections.codemode_haskell_reminder).toContain("Bash/Python");
   expect(systemPromptOptions.promptGuidelines).toEqual([]);
-  expect(handlers.before_agent_start({
-    systemPromptOptions: { selectedTools: ["bash"], promptGuidelines: [] },
-  }, {})).toBeUndefined();
+  const inactive = { selectedTools: ["bash"], promptGuidelines: [] as string[], sections: {} as Record<string, string> };
+  expect(handlers.before_agent_start({ systemPromptOptions: inactive }, {})).toBeUndefined();
+  expect(inactive.sections).toEqual({});
 });
 
 test("selects the configured prompt language", () => {
@@ -66,9 +62,13 @@ test("selects the configured prompt language", () => {
   } as unknown as ExtensionAPI);
   expect(registrations[0].description).toContain("Use for complex tool work");
   expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
-  const reminder = (handlers: Record<string, Function>) => handlers.before_agent_start({
-    systemPromptOptions: { selectedTools: ["codemode_haskell"], promptGuidelines: [] },
-  }, {}).message.content;
+  const reminder = (handlers: Record<string, Function>) => {
+    const sections: Record<string, string> = {};
+    handlers.before_agent_start({
+      systemPromptOptions: { selectedTools: ["codemode_haskell"], promptGuidelines: [], sections },
+    }, {});
+    return sections.codemode_haskell_reminder;
+  };
   expect(reminder(littleChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
   const veryChinese: any[] = [];
   const veryChineseHandlers: Record<string, Function> = {};
