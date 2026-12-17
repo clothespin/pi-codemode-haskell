@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { checkWindowsSandbox, windowsSandboxArgs } from './windows-runtime.mjs';
@@ -30,36 +30,51 @@ const launcherFile = process.platform === 'darwin' ? `sandbox-darwin-${process.a
   : process.platform === 'win32' ? `sandbox-win32-${process.arch}.exe` : `sandbox-${process.arch}`;
 export const launcher = fileURLToPath(new URL(`../native/${launcherFile}`, import.meta.url));
 
+export function darwinPackageDb(version, stores) {
+  const compiler = `ghc-${version}`;
+  for (const root of stores) {
+    let entries;
+    try { entries = readdirSync(root); } catch { continue; }
+    // Cabal may append an ABI hash. Never mix packages from different GHC versions.
+    for (const name of [compiler, ...entries.filter(name => name.startsWith(`${compiler}-`))]) {
+      const db = join(root, name, 'package.db');
+      let files;
+      try { files = readdirSync(db); } catch { continue; }
+      for (const file of files) {
+        if (!file.endsWith('.conf')) continue;
+        try {
+          const config = readFileSync(join(db, file), 'utf8');
+          if (/^name:\s*aeson\s*$/m.test(config) && /^version:\s+2\./m.test(config)) return db;
+        } catch { /* Skip unreadable package records. */ }
+      }
+    }
+  }
+  return ''; // GHC may already have Aeson in its global package database.
+}
+
 let darwinCache;
 function darwinToolchain() {
-  if (darwinCache !== undefined) return darwinCache;
-  const dirs = [...new Set([...(process.env.PATH?.split(delimiter) ?? []), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'])];
-  let ghc;
-  for (const dir of dirs) { const candidate = join(dir, 'ghc'); if (existsSync(candidate)) { ghc = candidate; break; } }
-  if (!ghc) return (darwinCache = null);
+  if (darwinCache) return darwinCache;
+  const home = homedir();
+  const dirs = [
+    ...(process.env.PATH?.split(delimiter) ?? []), join(home, '.ghcup', 'bin'),
+    '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
+  ];
+  const ghc = dirs.filter(isAbsolute).map(dir => join(dir, 'ghc')).find(path => existsSync(path));
+  if (!ghc) throw new Error('No system GHC found.');
+  const query = flag => execFileSync(ghc, [flag], { encoding: 'utf8', timeout: 5000 }).trim();
   let libdir, version;
   try {
-    libdir = execFileSync(ghc, ['--print-libdir'], { encoding: 'utf8', timeout: 5000 }).trim();
-    version = execFileSync(ghc, ['--numeric-version'], { encoding: 'utf8', timeout: 5000 }).trim();
-  } catch { return (darwinCache = null); }
-  const stores = [process.env.CABAL_DIR && join(process.env.CABAL_DIR, 'store'), join(homedir(), '.cabal', 'store'), join(homedir(), 'Library', 'Application Support', 'cabal', 'store'), join(homedir(), '.local', 'state', 'cabal', 'store'), join(homedir(), '.local', 'share', 'cabal', 'store')].filter(Boolean);
-  let packageDb = '';
-  for (const root of stores) {
-    if (!existsSync(root)) continue;
-    let entries;
-    try { entries = readdirSync(root).filter(name => name.startsWith('ghc-')); } catch { continue; }
-    const ordered = [...entries.filter(name => name === `ghc-${version}`), ...entries.filter(name => name.startsWith(`ghc-${version}-`)), ...entries.filter(name => name !== `ghc-${version}` && !name.startsWith(`ghc-${version}-`))];
-    for (const name of ordered) {
-      const db = join(root, name, 'package.db');
-      try {
-        if (existsSync(db) && readdirSync(db).some(file => {
-          if (!file.endsWith('.conf')) return false;
-          try { return /^name:\s+aeson\s*$/m.test(readFileSync(join(db, file), 'utf8')); } catch { return false; }
-        })) { packageDb = db; break; }
-      } catch { /* Try the next package database. */ }
-    }
-    if (packageDb) break;
-  }
+    libdir = query('--print-libdir');
+    version = query('--numeric-version');
+  } catch { throw new Error(`Could not query GHC at ${ghc}.`); }
+  const stores = [
+    process.env.CABAL_DIR && join(process.env.CABAL_DIR, 'store'),
+    join(home, '.cabal', 'store'), join(home, 'Library', 'Application Support', 'cabal', 'store'),
+    join(process.env.XDG_STATE_HOME || join(home, '.local', 'state'), 'cabal', 'store'),
+    join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'cabal', 'store'),
+  ];
+  const packageDb = darwinPackageDb(version, stores.filter(dir => dir && isAbsolute(dir)));
   darwinCache = { ghc, libdir, packageDb };
   return darwinCache;
 }
@@ -70,7 +85,6 @@ export function sandboxArgs(source, runtime, options = {}) {
   if (process.platform === 'win32') return windowsSandboxArgs(source, bridgePath);
   if (process.platform === 'darwin') {
     const tool = darwinToolchain();
-    if (!tool) throw new Error('No system GHC found. Install GHC with Aeson 2.x for macOS.');
     const args = [source, bridgePath, tool.ghc, tool.packageDb, tool.libdir];
     if (interactive) args.push(interactive);
     return args;
@@ -98,6 +112,8 @@ async function check(runtime, signal) {
   try {
     const source = join(dir, 'Main.hs');
     await writeFile(source, probe);
+    // Recheck toolchain paths and Cabal packages on each setup attempt.
+    if (process.platform === 'darwin') darwinCache = undefined;
     const args = sandboxArgs(source, runtime);
     if (process.platform === 'win32') await checkWindowsSandbox(launcher, args, signal);
     else await exec(launcher, args, { cwd: dir, env: {}, timeout: 15000, signal });
@@ -131,7 +147,8 @@ export async function provision(cache, notify, signal, download = fetch) {
 }
 
 function detected() {
-  return ['/usr/bin/ghc', '/opt/homebrew/bin/ghc', '/usr/local/bin/ghc'].some(path => existsSync(path)) || process.env.PATH?.split(delimiter).some(p => existsSync(join(p, 'ghc')));
+  const home = homedir();
+  return ['/usr/bin/ghc', '/opt/homebrew/bin/ghc', '/usr/local/bin/ghc', join(home, '.ghcup', 'bin', 'ghc')].some(path => existsSync(path)) || process.env.PATH?.split(delimiter).some(p => existsSync(join(p, 'ghc')));
 }
 
 export function runtimeSelector(probeSystem = check, install = provision, hasCompiler = detected) {
@@ -148,10 +165,15 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
       return undefined;
     } catch (e) {
       signal.throwIfAborted();
+      const mac = process.platform === 'darwin';
       const reason = String(e.stderr || e.message).trim();
       if (process.platform === 'win32') throw new Error(`Windows GHC sandbox check failed: ${reason}`);
       if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
-        throw new Error(`Cannot start Haskell sandbox. Check the launcher and unprivileged user namespaces: ${reason}`);
+        const hint = mac ? 'the signed macOS Seatbelt launcher' : 'the launcher and unprivileged user namespaces';
+        throw new Error(`Cannot start Haskell sandbox. Check ${hint}. ${reason}`);
+      }
+      if (mac) {
+        throw new Error(`macOS GHC check failed. Install GHC, Aeson 2.x (cabal install --lib aeson) and Xcode Command Line Tools. ${reason.slice(0, 400)}`);
       }
       if (!warned && hasCompiler()) {
         notify(`Installed GHC failed the sandbox check. Check GHC, Aeson 2.x and Template Haskell. ${reason.slice(0, 400)}`, 'warning');

@@ -6,5 +6,5 @@ case $(uname -m) in
   x86_64) arch=x64 ;;
   *) echo 'Unsupported macOS architecture' >&2; exit 1 ;;
 esac
-clang -Os -Wall -Werror native/sandbox-darwin.c -o "native/sandbox-darwin-$arch"
+clang -mmacosx-version-min=15.0 -Os -Wall -Werror native/sandbox-darwin.c -o "native/sandbox-darwin-$arch"
 codesign --force --sign - "native/sandbox-darwin-$arch"

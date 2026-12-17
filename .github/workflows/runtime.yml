@@ -45,7 +45,15 @@ jobs:
             ghc-linux-${{ matrix.arch }}.tar.xz
             native/sandbox-${{ matrix.arch }}
   darwin:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64}
+          - {runner: macos-15-intel, arch: x64}
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -57,19 +65,25 @@ jobs:
             ~/.local/state/cabal
             ~/.local/share/cabal
             ~/Library/Application Support/cabal
-          key: macos-arm64-ghc-9.14.1-aeson-v1
+          key: macos-${{ matrix.arch }}-ghc-9.14.1-aeson-v1
       - name: Install GHC and Aeson
         run: |
           brew install ghc cabal-install
           cabal update
-          cabal install --lib aeson --package-env "$RUNNER_TEMP/aeson-env"
-      - name: Build launcher
-        run: sh scripts/build-darwin-sandbox.sh
-      - name: Test
+          cabal install --lib aeson --constraint='aeson >= 2 && < 3' --package-env "$RUNNER_TEMP/aeson-env"
+      - name: Test bundled and rebuilt macOS launchers
         run: |
           bun install --ignore-scripts
-          bun test
+          launcher="native/sandbox-darwin-$ARCH"
+          for variant in bundled rebuilt; do
+            echo "Testing $variant $launcher"
+            if [ "$variant" = rebuilt ]; then sh scripts/build-darwin-sandbox.sh; fi
+            test -x "$launcher"
+            codesign --verify --strict --verbose "$launcher"
+            xcrun vtool -show-build "$launcher" | grep -E 'minos[[:space:]]+15\.0$'
+            bun test
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: sandbox-darwin-arm64
-          path: native/sandbox-darwin-arm64
+          name: sandbox-darwin-${{ matrix.arch }}
+          path: native/sandbox-darwin-${{ matrix.arch }}
