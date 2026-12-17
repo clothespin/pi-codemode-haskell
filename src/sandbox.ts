@@ -1,8 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { launcher, sandboxArgs } from './runtime.mjs';
+import { launcher, sandboxArgs, hasPrecompiledBridge } from './runtime.mjs';
 import { startWindowsSandbox } from './windows-runtime.mjs';
 
 const MAX_FRAME = 1 << 20;
@@ -22,152 +22,430 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-type SandboxLauncher = (source: string, runtime?: string) => {
+type SandboxOptions = { interactive?: boolean; bridge?: string };
+type SandboxLauncher = (source: string, runtime?: string, options?: SandboxOptions) => {
   child: ChildProcessWithoutNullStreams;
   kill: () => void;
 };
 
-// Keep the pipe protocol and cancellation logic shared across native launchers.
-export function createHaskellRunner(startSandbox: SandboxLauncher, checkPlatform: () => void = () => {}) {
-  return (code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) =>
-    run(startSandbox, checkPlatform, code, handler, parent, timeout, runtime);
+interface JobResult {
+  output: string[];
+  stderr: string;
+  error?: string;
+  requestsTruncated: boolean;
 }
 
-export const runHaskell = createHaskellRunner((source, runtime) => {
-  const args = sandboxArgs(source, runtime);
-  if (process.platform === "win32") return startWindowsSandbox(launcher, args);
-  const child = spawn(launcher, args, { cwd: dirname(source), env: {}, stdio: ["pipe", "pipe", "pipe"] });
-  return {
-    child,
-    kill() {
-      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
-    },
-  };
-}, () => {
-  if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
-});
+const PROMPT_LINE = "__PI_GHCIDONE__";
+const PROMPT_COMMAND = String.raw`:set prompt "\n__PI_GHCIDONE__\n"`;
+const RESULT_PREFIX = "\x1ePI_RESULT\t";
+const RUN_EXPR = String.raw`PiEnv.getEnvironment >>= (\__env -> PiE.finally (PiE.try main :: IO (Either PiE.SomeException ())) (do { __now <- PiEnv.getEnvironment; mapM_ (PiEnv.unsetEnv . fst) [__x | __x <- __now, lookup (fst __x) __env /= Just (snd __x)]; mapM_ (\(__k, __v) -> PiEnv.setEnv __k __v) __env }) >>= \__r -> case __r of { Left __e -> PiIO.hPutStrLn PiIO.stderr ("Main: " ++ PiE.displayException __e) >> putStrLn "\x1ePI_RESULT\tERR"; Right () -> putStrLn "\x1ePI_RESULT\tOK" })`;
 
-async function run(startSandbox: SandboxLauncher, checkPlatform: () => void, code: string, handler: RequestHandler,
-  parent: AbortSignal | undefined, timeout: number, runtime?: string) {
-  const output: string[] = [];
-  let bytes = 0;
-  let truncated = false;
-  const started = Date.now();
-  const controller = new AbortController();
-  const { signal } = controller;
-  const abort = () => controller.abort(new Error("Cancelled"));
-  const timer = setTimeout(() => controller.abort(new Error("Script deadline exceeded")), timeout);
-  parent?.addEventListener("abort", abort, { once: true });
-  if (parent?.aborted) abort();
-  let dir: string | undefined;
-  let stderr = "";
-  let error: string | undefined;
+function haskellString(value: string): string {
+  return JSON.stringify(value);
+}
 
-  function emit(value: unknown) {
-    if (truncated) return;
-    const line = typeof value === "string" ? value : JSON.stringify(value);
-    const buffer = Buffer.from(line);
-    // Separators count between emissions, not after the last one.
-    if (output.length) bytes++;
-    const remaining = MAX_OUTPUT - bytes;
-    if (remaining >= 0) {
-      const prefix = buffer.subarray(0, remaining);
-      output.push(new TextDecoder("utf8", { ignoreBOM: true }).decode(prefix, { stream: true }));
-    }
-    bytes += buffer.length;
-    truncated = bytes > MAX_OUTPUT;
+function errorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+function abortedJob(signal: AbortSignal): JobResult {
+  return { output: [], stderr: "", error: errorMessage(signal.reason), requestsTruncated: false };
+}
+
+class WorkerStartError extends Error {}
+class WorkerUnsupportedError extends Error {}
+
+class LineChannel {
+  private buffer = "";
+  private lines: string[] = [];
+  private waiter?: (line: string | null) => void;
+  private closed = false;
+
+  constructor(stream: NodeJS.ReadableStream) {
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => this.push(chunk));
+    stream.on("end", () => this.close());
+    stream.on("close", () => this.close());
+    stream.on("error", () => this.close());
   }
 
-  try {
-    signal.throwIfAborted();
-    checkPlatform();
-    if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
-    dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
-    const source = join(dir, "Main.hs");
-    await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
-    signal.throwIfAborted();
+  private push(chunk: string) {
+    this.buffer += chunk;
+    let index: number;
+    while ((index = this.buffer.indexOf("\n")) !== -1) {
+      let line = this.buffer.slice(0, index);
+      this.buffer = this.buffer.slice(index + 1);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      this.lines.push(line);
+    }
+    this.flush();
+  }
 
-    // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
-    const { child, kill } = startSandbox(source, runtime);
-    let launchError: Error | undefined;
-    child.on("error", (e) => { launchError = e; });
-    const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
-    signal.addEventListener("abort", kill, { once: true });
-    if (signal.aborted) kill();
-    child.stdin.on("error", () => { /* An exiting script can close its input early. */ });
-    const decoder = new TextDecoder();
-    let diagnosticBytes = 0;
-    child.stderr.on("data", (chunk: Buffer) => {
-      const part = chunk.subarray(0, Math.max(0, 8192 - diagnosticBytes));
-      diagnosticBytes += chunk.length;
-      if (part.length) stderr += decoder.decode(part, { stream: true });
+  private flush() {
+    if (!this.waiter) return;
+    if (this.lines.length) {
+      const waiter = this.waiter;
+      this.waiter = undefined;
+      waiter(this.lines.shift()!);
+    } else if (this.closed) {
+      const waiter = this.waiter;
+      this.waiter = undefined;
+      waiter(null);
+    }
+  }
+
+  nextLine(): Promise<string | null> {
+    if (this.lines.length) return Promise.resolve(this.lines.shift()!);
+    if (this.closed) return Promise.resolve(null);
+    return new Promise((resolve) => { this.waiter = resolve; });
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.buffer.length) {
+      let line = this.buffer;
+      this.buffer = "";
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      this.lines.push(line);
+    }
+    this.flush();
+  }
+}
+
+const liveWorkers = new Set<GhciWorker>();
+let exitHookInstalled = false;
+function trackWorker(worker: GhciWorker) {
+  liveWorkers.add(worker);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", () => {
+      for (const w of liveWorkers) w.killNow();
     });
-    let requests = 0;
-    let pending = Buffer.alloc(0);
-    try {
-      for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
-        signal.throwIfAborted();
-        let start = 0;
-        while (start < chunk.length) {
-          const end = chunk.indexOf(10, start);
-          const part = chunk.subarray(start, end === -1 ? chunk.length : end);
-          if (pending.length + part.length > MAX_FRAME) throw new Error("Haskell protocol frame exceeds 1 MiB");
-          pending = pending.length ? Buffer.concat([pending, part]) : part;
-          if (end === -1) break;
-          let request: unknown;
-          try { request = JSON.parse(pending.toString("utf8")); }
-          catch { throw new Error("Invalid Haskell protocol frame; use emit or emitJson instead of writing to stdout"); }
-          pending = Buffer.alloc(0);
-          start = end + 1;
-          if (!object(request)) throw new Error("Expected a JSON object in Haskell protocol");
-          if (request.op === "emit") {
-            if (!("value" in request)) throw new Error("Missing emit value");
-            emit(request.value);
-            if (truncated) throw new Error("Haskell output exceeds 64 KiB");
-            continue;
-          }
-          let run: () => Promise<object>;
-          if (request.op === "batch") {
-            const calls: unknown = request.calls;
-            if (!Array.isArray(calls) || !calls.every(object)) throw new Error("Expected a list of tool calls");
-            requests += calls.length || 1;
-            run = () => executeBatch(calls, handler, signal);
-          } else {
-            requests++;
-            run = () => handler(request, signal);
-          }
-          if (requests > MAX_REQUESTS) throw new Error("Exceeded 128 tool and discovery requests");
-          signal.throwIfAborted();
-          const reply = await abortable(run(), signal);
-          let frame = JSON.stringify(reply);
-          if (Buffer.byteLength(frame) > MAX_FRAME) frame = JSON.stringify({ error: "Pi reply exceeds 1 MiB; narrow the request" });
-          await abortable(new Promise<void>((resolve, reject) => {
-            child.stdin.write(frame + "\n", (e) => e ? reject(e) : resolve());
-          }), signal);
-        }
-      }
-      const status = await closed;
-      signal.throwIfAborted();
-      if (launchError) throw launchError;
-      if (status !== 0) throw new Error(`Haskell sandbox exited ${status ?? "after a signal"}`);
-      if (pending.length) throw new Error("Incomplete Haskell protocol frame");
-    } finally {
-      kill();
-      await closed;
-      signal.removeEventListener("abort", kill);
-      stderr += decoder.decode();
-      if (diagnosticBytes > 8192) stderr += "\n[Diagnostics truncated]";
-    }
-  } catch (e) {
-    error = (signal.aborted ? signal.reason : e) instanceof Error
-      ? (signal.aborted ? signal.reason : e).message : String(e);
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-    parent?.removeEventListener("abort", abort);
-    if (dir) await rm(dir, { recursive: true, force: true });
   }
-  return { output, stderr, error, elapsedMs: Date.now() - started, requestsTruncated: truncated };
+}
+
+class GhciWorker {
+  readonly child: ChildProcessWithoutNullStreams;
+  readonly dir: string;
+  readonly source: string;
+  readonly loadPath: string;
+  readonly resetCwd: string;
+  readonly cleanupDir: string;
+  readonly jobSource: string;
+  readonly lines: LineChannel;
+  healthy = true;
+  closed = false;
+  private readonly killChild: () => void;
+  private exitCode: number | null = null;
+  private spawnError: Error | undefined;
+  private readonly childClosed: Promise<void>;
+  private collecting = false;
+  private stderrBytes = 0;
+  private stderrParts = "";
+  private stderrTruncated = false;
+  private stderrDecoder = new TextDecoder();
+  private needsCleanup = false;
+  private refCount = 0;
+  private disposed = false;
+
+  private constructor(startSandbox: SandboxLauncher, dir: string, source: string, runtime: string | undefined, code: string) {
+    this.dir = dir;
+    this.source = source;
+    const darwin = process.platform === "darwin";
+    this.loadPath = darwin ? "../Main.hs" : "Main.hs";
+    this.resetCwd = darwin ? join(dir, "work", "tmp") : "/work";
+    this.cleanupDir = darwin ? join(dir, "work", "tmp") : "/tmp";
+    this.jobSource = darwin ? join(dir, "work", "Main.hs") : source;
+    const options: SandboxOptions = { interactive: true };
+    if (hasPrecompiledBridge(runtime)) options.bridge = "";
+    const { child, kill } = startSandbox(source, runtime, options);
+    this.child = child;
+    this.killChild = kill;
+    this.lines = new LineChannel(child.stdout);
+    child.stderr.on("data", (chunk: Buffer) => this.onStderr(chunk));
+    child.stdin.on("error", () => { /* The worker can exit while a reply is being written. */ });
+    child.on("error", (error) => {
+      this.spawnError = error;
+      this.closed = true;
+      this.lines.close();
+    });
+    this.childClosed = new Promise((resolve) => {
+      child.once("close", (code) => {
+        this.exitCode = code;
+        this.closed = true;
+        this.lines.close();
+        resolve();
+      });
+    });
+    // Bun counts ref()/unref() calls instead of toggling a boolean, so establish
+    // an unref'd idle baseline once; jobs ref the handles while active.
+    this.unref();
+    trackWorker(this);
+  }
+
+  static async start(startSandbox: SandboxLauncher, code: string, runtime: string | undefined, signal: AbortSignal): Promise<GhciWorker> {
+    const dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
+    const source = join(dir, "Main.hs");
+    try {
+      await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
+      signal.throwIfAborted();
+      const worker = new GhciWorker(startSandbox, dir, source, runtime, code);
+      worker.ref();
+      try {
+        worker.send(PROMPT_COMMAND);
+        await worker.readUntilPrompt(signal);
+        worker.unref();
+        return worker;
+      } catch (e) {
+        const message = errorMessage(e);
+        worker.unref();
+        worker.killNow();
+        worker.healthy = false;
+        if (signal.aborted) throw signal.reason;
+        throw new WorkerStartError(message);
+      }
+    } catch (e) {
+      await rm(dir, { recursive: true, force: true });
+      throw e;
+    }
+  }
+
+  private exitedError(): Error {
+    const detail = this.spawnError?.message ?? (this.exitCode !== null ? `Haskell worker exited ${this.exitCode}` : "Haskell worker closed");
+    return new Error(detail);
+  }
+
+  ref() {
+    this.refCount++;
+    this.child.ref?.();
+    (this.child.stdout as unknown as { ref?: () => void }).ref?.();
+    this.child.stderr.ref?.();
+    (this.child.stdin as unknown as { ref?: () => void }).ref?.();
+  }
+
+  unref() {
+    this.refCount = Math.max(0, this.refCount - 1);
+    if (this.refCount > 0) return;
+    this.child.unref?.();
+    (this.child.stdout as unknown as { unref?: () => void }).unref?.();
+    this.child.stderr.unref?.();
+    (this.child.stdin as unknown as { unref?: () => void }).unref?.();
+  }
+
+  killNow() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.healthy = false;
+    liveWorkers.delete(this);
+    try { this.killChild(); } catch { /* The worker may already have exited. */ }
+  }
+
+  async dispose() {
+    this.killNow();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      this.childClosed.then(() => { clearTimeout(timer); resolve(); });
+    });
+    await rm(this.dir, { recursive: true, force: true });
+  }
+
+  private send(line: string) {
+    if (this.closed || this.child.stdin.destroyed) throw this.exitedError();
+    this.child.stdin.write(line + "\n");
+  }
+
+  private async settle() {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
+  private onStderr(chunk: Buffer) {
+    if (!this.collecting) return;
+    const part = chunk.subarray(0, Math.max(0, 8192 - this.stderrBytes));
+    this.stderrBytes += chunk.length;
+    if (part.length) this.stderrParts += this.stderrDecoder.decode(part, { stream: true });
+    if (this.stderrBytes > 8192) this.stderrTruncated = true;
+  }
+
+  private beginCapture() {
+    this.collecting = true;
+    this.stderrBytes = 0;
+    this.stderrParts = "";
+    this.stderrTruncated = false;
+    this.stderrDecoder = new TextDecoder();
+  }
+
+  private endCapture(): string {
+    if (this.collecting) {
+      this.collecting = false;
+      this.stderrParts += this.stderrDecoder.decode();
+    }
+    return this.stderrParts + (this.stderrTruncated ? "\n[Diagnostics truncated]" : "");
+  }
+
+  private async readUntilPrompt(signal: AbortSignal): Promise<string[]> {
+    const lines: string[] = [];
+    while (true) {
+      const line = await abortable(this.lines.nextLine(), signal);
+      if (line === null) throw this.exitedError();
+      if (line === PROMPT_LINE) return lines;
+      if (line === "") continue;
+      lines.push(line);
+    }
+  }
+
+  private async command(line: string, signal: AbortSignal): Promise<string[]> {
+    this.send(line);
+    return this.readUntilPrompt(signal);
+  }
+
+  private async writeSource(code: string) {
+    const content = DEFAULT_PRAGMAS + code;
+    if (process.platform === "darwin") {
+      try { await chmod(this.jobSource, 0o600); } catch { /* The launcher creates it before the prompt. */ }
+      await writeFile(this.jobSource, content, { mode: 0o600 });
+      await chmod(this.jobSource, 0o444);
+    } else {
+      await writeFile(this.source, content);
+    }
+  }
+
+  private async cleanup(signal: AbortSignal) {
+    await this.command("import qualified System.Directory as PiCodemodeDir", signal);
+    const dir = haskellString(this.cleanupDir);
+    const expression = `PiCodemodeDir.setCurrentDirectory ${haskellString(this.resetCwd)} >> (PiCodemodeDir.listDirectory ${dir} >>= mapM_ (\\name -> PiCodemodeDir.removePathForcibly (${dir} ++ "/" ++ name)))`;
+    await this.command(expression, signal);
+  }
+
+  private async childrenOf(pid: number): Promise<number[]> {
+    try {
+      const text = await readFile(`/proc/${pid}/task/${pid}/children`, "utf8");
+      return text.trim() ? text.trim().split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async killStrays() {
+    if (process.platform !== "linux" || !this.child.pid) return;
+    const stack: number[] = [];
+    for (const inner of await this.childrenOf(this.child.pid)) stack.push(inner);
+    const seen = new Set<number>();
+    while (stack.length) {
+      const pid = stack.pop()!;
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      for (const child of await this.childrenOf(pid)) {
+        stack.push(child);
+        try { process.kill(child, "SIGKILL"); } catch { /* Already exited. */ }
+      }
+    }
+  }
+
+  async run(code: string, handler: RequestHandler, signal: AbortSignal): Promise<JobResult> {
+    const output: string[] = [];
+    let bytes = 0;
+    let truncated = false;
+    let requests = 0;
+    let stderr = "";
+    let error: string | undefined;
+    const emit = (value: unknown) => {
+      if (truncated) return;
+      const line = typeof value === "string" ? value : JSON.stringify(value);
+      const buffer = Buffer.from(line);
+      if (output.length) bytes++;
+      const remaining = MAX_OUTPUT - bytes;
+      if (remaining >= 0) {
+        const prefix = buffer.subarray(0, remaining);
+        output.push(new TextDecoder("utf8", { ignoreBOM: true }).decode(prefix, { stream: true }));
+      }
+      bytes += buffer.length;
+      truncated = bytes > MAX_OUTPUT;
+    };
+    try {
+      signal.throwIfAborted();
+      await this.writeSource(code);
+      this.beginCapture();
+      if (this.needsCleanup) await this.cleanup(signal);
+      const loadOut = await this.command(`:load ${this.loadPath}`, signal);
+      await this.settle();
+      const loaded = loadOut.some((line) => line.trim().startsWith("Ok,"));
+      if (!loaded) {
+        this.needsCleanup = true;
+        error = "Compilation failed";
+        stderr = this.endCapture();
+        await this.killStrays();
+        return { output, stderr, error, requestsTruncated: truncated };
+      }
+      await this.command("import qualified Control.Exception as PiE", signal);
+      await this.command("import qualified System.IO as PiIO", signal);
+      await this.command("import qualified System.Environment as PiEnv", signal);
+      this.send(RUN_EXPR);
+      let status: "ok" | "err" | undefined;
+      while (true) {
+        const line = await abortable(this.lines.nextLine(), signal);
+        if (line === null) throw this.exitedError();
+        if (line === "" || line === PROMPT_LINE) {
+          if (line === PROMPT_LINE) break;
+          continue;
+        }
+        if (line.startsWith(RESULT_PREFIX)) {
+          const value = line.slice(RESULT_PREFIX.length).trim();
+          if (value === "OK") status = "ok";
+          else if (value === "ERR") status = "err";
+          continue;
+        }
+        if (Buffer.byteLength(line) > MAX_FRAME) throw new Error("Haskell protocol frame exceeds 1 MiB");
+        let request: unknown;
+        try { request = JSON.parse(line); }
+        catch { throw new Error("Invalid Haskell protocol frame; use emit or emitJson instead of writing to stdout"); }
+        if (!object(request)) throw new Error("Expected a JSON object in Haskell protocol");
+        if (request.op === "emit") {
+          if (!("value" in request)) throw new Error("Missing emit value");
+          emit(request.value);
+          if (truncated) throw new Error("Haskell output exceeds 64 KiB");
+          continue;
+        }
+        let run: () => Promise<object>;
+        if (request.op === "batch") {
+          const calls: unknown = request.calls;
+          if (!Array.isArray(calls) || !calls.every(object)) throw new Error("Expected a list of tool calls");
+          requests += calls.length || 1;
+          run = () => executeBatch(calls, handler, signal);
+        } else {
+          requests++;
+          run = () => handler(request, signal);
+        }
+        if (requests > MAX_REQUESTS) throw new Error("Exceeded 128 tool and discovery requests");
+        signal.throwIfAborted();
+        const reply = await abortable(run(), signal);
+        let frame = JSON.stringify(reply);
+        if (Buffer.byteLength(frame) > MAX_FRAME) frame = JSON.stringify({ error: "Pi reply exceeds 1 MiB; narrow the request" });
+        await abortable(new Promise<void>((resolve, reject) => {
+          this.child.stdin.write(frame + "\n", (e) => e ? reject(e) : resolve());
+        }), signal);
+      }
+      await this.settle();
+      this.needsCleanup = true;
+      if (status === "err") error = "Haskell script failed";
+      else if (!status) error = "Haskell script failed";
+      stderr = this.endCapture();
+      if (status === "ok") error = undefined;
+      await this.killStrays();
+      return { output, stderr, error, requestsTruncated: truncated };
+    } catch (e) {
+      const reason = signal.aborted ? signal.reason : e;
+      this.healthy = false;
+      let captured = "";
+      try { captured = this.endCapture(); } catch { /* Keep partial diagnostics. */ }
+      return {
+        output,
+        stderr: captured || stderr,
+        error: errorMessage(reason),
+        requestsTruncated: truncated,
+      };
+    }
+  }
 }
 
 async function executeBatch(calls: Record<string, unknown>[], handler: RequestHandler, signal: AbortSignal) {
@@ -201,3 +479,240 @@ async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T
   try { return await Promise.race([promise, cancelled]); }
   finally { signal.removeEventListener("abort", abort); }
 }
+
+function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => void) {
+  return async (code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) => {
+    const output: string[] = [];
+    let bytes = 0;
+    let truncated = false;
+    const started = Date.now();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const abort = () => controller.abort(new Error("Cancelled"));
+    const timer = setTimeout(() => controller.abort(new Error("Script deadline exceeded")), timeout);
+    parent?.addEventListener("abort", abort, { once: true });
+    if (parent?.aborted) abort();
+    let dir: string | undefined;
+    let stderr = "";
+    let error: string | undefined;
+
+    function emit(value: unknown) {
+      if (truncated) return;
+      const line = typeof value === "string" ? value : JSON.stringify(value);
+      const buffer = Buffer.from(line);
+      // Separators count between emissions, not after the last one.
+      if (output.length) bytes++;
+      const remaining = MAX_OUTPUT - bytes;
+      if (remaining >= 0) {
+        const prefix = buffer.subarray(0, remaining);
+        output.push(new TextDecoder("utf8", { ignoreBOM: true }).decode(prefix, { stream: true }));
+      }
+      bytes += buffer.length;
+      truncated = bytes > MAX_OUTPUT;
+    }
+
+    try {
+      signal.throwIfAborted();
+      checkPlatform();
+      if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
+      dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
+      const source = join(dir, "Main.hs");
+      await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
+      signal.throwIfAborted();
+
+      // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
+      const { child, kill } = startSandbox(source, runtime);
+      let launchError: Error | undefined;
+      child.on("error", (e) => { launchError = e; });
+      const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+      signal.addEventListener("abort", kill, { once: true });
+      if (signal.aborted) kill();
+      child.stdin.on("error", () => { /* An exiting script can close its input early. */ });
+      const decoder = new TextDecoder();
+      let diagnosticBytes = 0;
+      child.stderr.on("data", (chunk: Buffer) => {
+        const part = chunk.subarray(0, Math.max(0, 8192 - diagnosticBytes));
+        diagnosticBytes += chunk.length;
+        if (part.length) stderr += decoder.decode(part, { stream: true });
+      });
+      let requests = 0;
+      let pending = Buffer.alloc(0);
+      try {
+        for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+          signal.throwIfAborted();
+          let start = 0;
+          while (start < chunk.length) {
+            const end = chunk.indexOf(10, start);
+            const part = chunk.subarray(start, end === -1 ? chunk.length : end);
+            if (pending.length + part.length > MAX_FRAME) throw new Error("Haskell protocol frame exceeds 1 MiB");
+            pending = pending.length ? Buffer.concat([pending, part]) : part;
+            if (end === -1) break;
+            let request: unknown;
+            try { request = JSON.parse(pending.toString("utf8")); }
+            catch { throw new Error("Invalid Haskell protocol frame; use emit or emitJson instead of writing to stdout"); }
+            pending = Buffer.alloc(0);
+            start = end + 1;
+            if (!object(request)) throw new Error("Expected a JSON object in Haskell protocol");
+            if (request.op === "emit") {
+              if (!("value" in request)) throw new Error("Missing emit value");
+              emit(request.value);
+              if (truncated) throw new Error("Haskell output exceeds 64 KiB");
+              continue;
+            }
+            let run: () => Promise<object>;
+            if (request.op === "batch") {
+              const calls: unknown = request.calls;
+              if (!Array.isArray(calls) || !calls.every(object)) throw new Error("Expected a list of tool calls");
+              requests += calls.length || 1;
+              run = () => executeBatch(calls, handler, signal);
+            } else {
+              requests++;
+              run = () => handler(request, signal);
+            }
+            if (requests > MAX_REQUESTS) throw new Error("Exceeded 128 tool and discovery requests");
+            signal.throwIfAborted();
+            const reply = await abortable(run(), signal);
+            let frame = JSON.stringify(reply);
+            if (Buffer.byteLength(frame) > MAX_FRAME) frame = JSON.stringify({ error: "Pi reply exceeds 1 MiB; narrow the request" });
+            await abortable(new Promise<void>((resolve, reject) => {
+              child.stdin.write(frame + "\n", (e) => e ? reject(e) : resolve());
+            }), signal);
+          }
+        }
+        const status = await closed;
+        signal.throwIfAborted();
+        if (launchError) throw launchError;
+        if (status !== 0) throw new Error(`Haskell sandbox exited ${status ?? "after a signal"}`);
+        if (pending.length) throw new Error("Incomplete Haskell protocol frame");
+      } finally {
+        kill();
+        await closed;
+        signal.removeEventListener("abort", kill);
+        stderr += decoder.decode();
+        if (diagnosticBytes > 8192) stderr += "\n[Diagnostics truncated]";
+      }
+    } catch (e) {
+      error = (signal.aborted ? signal.reason : e) instanceof Error
+        ? (signal.aborted ? signal.reason : e).message : String(signal.aborted ? signal.reason : e);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      parent?.removeEventListener("abort", abort);
+      if (dir) await rm(dir, { recursive: true, force: true });
+    }
+    return { output, stderr, error, elapsedMs: Date.now() - started, requestsTruncated: truncated };
+  };
+}
+
+export function createHaskellRunner(
+  startSandbox: SandboxLauncher,
+  checkPlatform: () => void = () => {},
+  options: { interactive?: boolean; supportsInteractive?: () => boolean | Promise<boolean> } = {},
+) {
+  const legacy = createLegacyRunner(startSandbox, checkPlatform);
+  if (!options.interactive) return legacy;
+
+  let worker: GhciWorker | undefined;
+  let workerRuntime: string | undefined;
+  let workerUnsupported = false;
+  let supported: boolean | undefined;
+  let queue: Promise<void> = Promise.resolve();
+
+  const runOnWorker = async (code: string, handler: RequestHandler, signal: AbortSignal, runtime: string | undefined): Promise<JobResult> => {
+    if (worker && (worker.closed || !worker.healthy || workerRuntime !== runtime)) {
+      const old = worker;
+      worker = undefined;
+      void old.dispose();
+    }
+    if (!worker) {
+      try {
+        worker = await GhciWorker.start(startSandbox, code, runtime, signal);
+      } catch (e) {
+        if (e instanceof WorkerStartError) throw new WorkerUnsupportedError(e.message);
+        throw e;
+      }
+      workerRuntime = runtime;
+    }
+    const current = worker;
+    current.ref();
+    try {
+      const result = await current.run(code, handler, signal);
+      if (!current.healthy || current.closed) {
+        if (worker === current) worker = undefined;
+        void current.dispose();
+      }
+      return result;
+    } finally {
+      current.unref();
+    }
+  };
+
+  return async (code: string, handler: RequestHandler, parent?: AbortSignal, timeout = DEFAULT_TIMEOUT, runtime?: string) => {
+    if (supported === undefined) {
+      try {
+        supported = options.supportsInteractive ? await options.supportsInteractive() : true;
+      } catch {
+        supported = false;
+      }
+      if (!supported) workerUnsupported = true;
+    }
+    if (workerUnsupported) return legacy(code, handler, parent, timeout, runtime);
+    const started = Date.now();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const abort = () => controller.abort(new Error("Cancelled"));
+    const timer = setTimeout(() => controller.abort(new Error("Script deadline exceeded")), timeout);
+    parent?.addEventListener("abort", abort, { once: true });
+    if (parent?.aborted) abort();
+    const job = queue.then(async (): Promise<JobResult> => {
+      if (signal.aborted) return abortedJob(signal);
+      try {
+        checkPlatform();
+        if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
+        return await runOnWorker(code, handler, signal, runtime);
+      } catch (e) {
+        if (e instanceof WorkerUnsupportedError) throw e;
+        if (signal.aborted) return abortedJob(signal);
+        return { output: [], stderr: "", error: errorMessage(e), requestsTruncated: false };
+      }
+    });
+    queue = job.then(() => undefined, () => undefined);
+    try {
+      let result: JobResult;
+      try {
+        result = await job;
+      } catch (e) {
+        if (e instanceof WorkerUnsupportedError && !signal.aborted) {
+          workerUnsupported = true;
+          clearTimeout(timer);
+          parent?.removeEventListener("abort", abort);
+          const remaining = Math.max(1, timeout - (Date.now() - started));
+          const fallback = await legacy(code, handler, parent, remaining, runtime);
+          return { ...fallback, elapsedMs: Date.now() - started };
+        }
+        throw e;
+      }
+      return { ...result, elapsedMs: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+      parent?.removeEventListener("abort", abort);
+    }
+  };
+}
+
+export const runHaskell = createHaskellRunner((source, runtime, options) => {
+  const args = sandboxArgs(source, runtime, options);
+  if (process.platform === "win32") return startWindowsSandbox(launcher, args);
+  const child = spawn(launcher, args, { cwd: dirname(source), env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  return {
+    child,
+    kill() {
+      try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    },
+  };
+}, () => {
+  if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
+}, {
+  interactive: process.platform !== "win32",
+  supportsInteractive: () => process.platform !== "win32" && spawnSync(launcher, ["--probe-interactive"], { env: {}, timeout: 2000, stdio: "ignore" }).status === 0,
+});

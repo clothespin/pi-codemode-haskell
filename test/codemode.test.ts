@@ -262,6 +262,29 @@ main = emitJson (toJSON $(do
   expect(result.output).toEqual(['true']);
 });
 
+test("environment and working directory changes do not leak between runs", async () => {
+  const first = await runHaskell(`import System.Environment (setEnv)
+import System.Directory (setCurrentDirectory)
+import Pi.Codemode
+import Data.Aeson
+main = do
+  setEnv "CODEMODE_LEAK" "yes"
+  setCurrentDirectory "/"
+  emitJson (toJSON (1 :: Int))`, unexpected);
+  expect(first.error).toBeUndefined();
+  expect(first.output).toEqual(["1"]);
+  const second = await runHaskell(`import System.Environment (lookupEnv)
+import System.Directory (getCurrentDirectory)
+import Pi.Codemode
+import Data.Aeson
+import qualified Data.Text as T
+main = do
+  lookupEnv "CODEMODE_LEAK" >>= emitJson . toJSON
+  getCurrentDirectory >>= emit . T.pack`, unexpected);
+  expect(second.output?.[0]).toBe("null");
+  expect(second.output?.[1]).not.toBe("/");
+});
+
 test("scratch writes are private and mounted sources are read-only", async () => {
   const result = await runHaskell(prelude + `import System.IO.Error (tryIOError)
 import System.Directory (getTemporaryDirectory)

@@ -80,27 +80,31 @@ static void limit(int resource, rlim_t value) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--probe-interactive") == 0) return 0;
     if (argc < 3) return 125;
     const char *source = argv[1];
     const char *bridge = argv[2];
     const char *ghc = argc > 3 && *argv[3] ? argv[3] : NULL;
     const char *pkgdb = argc > 4 && *argv[4] ? argv[4] : NULL;
     const char *libdir = argc > 5 && *argv[5] ? argv[5] : NULL;
+    int interactive = argc > 6 && strcmp(argv[6], "--interactive") == 0;
     char base[PATH_MAX], work[PATH_MAX], tmp[PATH_MAX];
     CHECK(realpath(".", base));
     snprintf(work, sizeof work, "%s/work", base);
     snprintf(tmp, sizeof tmp, "%s/work/tmp", base);
     CHECK(mkdir(work, 0700)); CHECK(mkdir(tmp, 0700));
-    snprintf(work + strlen(work), sizeof work - strlen(work), "/Pi");
-    CHECK(mkdir(work, 0700));
-    // work variable now ends in /Pi; restore the work root.
-    snprintf(work, sizeof work, "%s/work", base);
-    char mainpath[PATH_MAX], bridgepath[PATH_MAX];
+    char pimain[PATH_MAX], bridgepath[PATH_MAX];
+    snprintf(pimain, sizeof pimain, "%s/Pi", work);
+    snprintf(bridgepath, sizeof bridgepath, "%s/Pi/Codemode.hs", pimain);
+    char mainpath[PATH_MAX];
     snprintf(mainpath, sizeof mainpath, "%s/Main.hs", work);
-    snprintf(bridgepath, sizeof bridgepath, "%s/Pi/Codemode.hs", work);
+    if (*bridge) {
+        CHECK(mkdir(pimain, 0700));
+        copy_file(bridge, bridgepath);
+        CHECK(chmod(bridgepath, 0444));
+    }
     copy_file(source, mainpath);
-    copy_file(bridge, bridgepath);
-    CHECK(chmod(mainpath, 0444)); CHECK(chmod(bridgepath, 0444));
+    CHECK(chmod(mainpath, 0444));
     const char *ghc_candidates[] = {ghc, "/opt/homebrew/bin/ghc", "/usr/local/bin/ghc", "/usr/bin/ghc", NULL};
     for (int i = 0; ghc_candidates[i]; i++) if (ghc_candidates[i] && access(ghc_candidates[i], X_OK) == 0) { ghc = ghc_candidates[i]; break; }
     if (!ghc || access(ghc, X_OK) != 0) { fprintf(stderr, "sandbox: GHC not found\n"); return 127; }
@@ -202,7 +206,10 @@ int main(int argc, char **argv) {
     args[n++] = (char *)ghc;
     args[n++] = "-ignore-dot-ghci"; args[n++] = "-package-env"; args[n++] = "-";
     if (pkgdb && *pkgdb) { args[n++] = "-package-db"; args[n++] = (char *)pkgdb; }
-    args[n++] = "-package=aeson"; args[n++] = "-i../"; args[n++] = "../Main.hs"; args[n++] = "-e"; args[n++] = "main"; args[n++] = NULL;
+    args[n++] = "-package=aeson"; args[n++] = "-i../";
+    if (interactive) { args[n++] = "--interactive"; }
+    else { args[n++] = "../Main.hs"; args[n++] = "-e"; args[n++] = "main"; }
+    args[n++] = NULL;
     execve(ghc, args, env);
     perror("GHC"); return 127;
 }

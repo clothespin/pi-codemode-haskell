@@ -64,14 +64,25 @@ function darwinToolchain() {
   return darwinCache;
 }
 
-export function sandboxArgs(source, runtime) {
-  if (process.platform === 'win32') return windowsSandboxArgs(source, bridge);
+export function sandboxArgs(source, runtime, options = {}) {
+  const bridgePath = options.bridge ?? bridge;
+  const interactive = options.interactive ? '--interactive' : '';
+  if (process.platform === 'win32') return windowsSandboxArgs(source, bridgePath);
   if (process.platform === 'darwin') {
     const tool = darwinToolchain();
     if (!tool) throw new Error('No system GHC found. Install GHC with Aeson 2.x for macOS.');
-    return [source, bridge, tool.ghc, tool.packageDb, tool.libdir];
+    const args = [source, bridgePath, tool.ghc, tool.packageDb, tool.libdir];
+    if (interactive) args.push(interactive);
+    return args;
   }
-  return [source, bridge, runtime ? join(runtime, 'usr') : ''];
+  const args = [source, bridgePath, runtime ? join(runtime, 'usr') : ''];
+  if (interactive) args.push(interactive);
+  return args;
+}
+
+export function hasPrecompiledBridge(runtime) {
+  return process.platform === 'linux' && !!runtime
+    && existsSync(join(runtime, 'usr/lib/ghc/pi-codemode/db/package.cache'));
 }
 
 const probe = `{-# LANGUAGE TemplateHaskell #-}

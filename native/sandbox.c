@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -71,7 +72,10 @@ static void restrict_process(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 125;
+    if (argc == 2 && strcmp(argv[1], "--probe-interactive") == 0) return 0;
+    if (argc != 4 && argc != 5) return 125;
+    int interactive = argc == 5 && strcmp(argv[4], "--interactive") == 0;
+    if (argc == 5 && !interactive) return 125;
     char uid[48], gid[48];
     snprintf(uid, sizeof uid, "0 %u 1\n", getuid());
     snprintf(gid, sizeof gid, "0 %u 1\n", getgid());
@@ -133,9 +137,12 @@ int main(int argc, char **argv) {
     CHECK(symlink("usr/lib", "lib64"));
 #endif
 
-    CHECK(mkdir("work", 0755)); CHECK(mkdir("work/Pi", 0755));
+    CHECK(mkdir("work", 0755));
     bind_ro(argv[1], "work/Main.hs", 0);
-    bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
+    if (*argv[2]) {
+        CHECK(mkdir("work/Pi", 0755));
+        bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
+    }
     CHECK(mkdir("tmp", 0700));
     CHECK(mount("tmpfs", "tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=64m"));
     CHECK(mkdir("dev", 0755));
@@ -146,9 +153,25 @@ int main(int argc, char **argv) {
     limit(RLIMIT_AS, 2147483648UL); limit(RLIMIT_CPU, 30); limit(RLIMIT_CORE, 0);
     restrict_process();
     char *env[] = {"HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", "PATH=/usr/bin:/bin", NULL};
-    char *args[] = {"/usr/lib/ghc/bin/ghc", "-B/usr/lib/ghc", "-ignore-dot-ghci", "-package-env", "-", "-package=aeson", "Main.hs", "-e", "main", NULL};
-    if (!bundled) args[1] = "/usr/bin/ghc";
-    char **cmd = args + !bundled;
-    execve(*cmd, cmd, env);
+    if (interactive) {
+        char *iargs[16]; int n = 0;
+        if (bundled) {
+            iargs[n++] = "/usr/lib/ghc/bin/ghc";
+            iargs[n++] = "-B/usr/lib/ghc";
+        } else {
+            iargs[n++] = "/usr/bin/ghc";
+        }
+        iargs[n++] = "-ignore-dot-ghci"; iargs[n++] = "-package-env"; iargs[n++] = "-";
+        if (bundled && access("/usr/lib/ghc/pi-codemode/db/package.cache", R_OK) == 0) {
+            iargs[n++] = "-package-db"; iargs[n++] = "/usr/lib/ghc/pi-codemode/db";
+        }
+        iargs[n++] = "-package=aeson"; iargs[n++] = "-i."; iargs[n++] = "--interactive"; iargs[n++] = NULL;
+        execve(iargs[0], iargs, env);
+    } else {
+        char *args[] = {"/usr/lib/ghc/bin/ghc", "-B/usr/lib/ghc", "-ignore-dot-ghci", "-package-env", "-", "-package=aeson", "Main.hs", "-e", "main", NULL};
+        if (!bundled) args[1] = "/usr/bin/ghc";
+        char **cmd = args + !bundled;
+        execve(*cmd, cmd, env);
+    }
     perror("GHC"); return 127;
 }

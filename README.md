@@ -6,7 +6,9 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled), macOS 15+ on Apple Silicon, or an interactive Windows x64 session. The extension includes native sandbox launchers; no bubblewrap or prlimit installation is needed.
 
-On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
+On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`; the bundled runtime includes a precompiled `Pi.Codemode` package. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
+
+On Linux and macOS, Pi keeps one warm sandboxed GHCi worker per process and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
 
 On macOS, install GHC with Aeson 2.x and Template Haskell (for example with GHCup and `cabal install --lib aeson`). The extension uses that compiler with the system Command Line Tools or Xcode for linking. There is no bundled macOS runtime yet.
 
