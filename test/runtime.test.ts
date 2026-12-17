@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { darwinPackageDb, provision, runtimeInfo, runtimeSelector } from '../src/runtime.mjs';
+import { darwinPackageDb, provision, runtimeInfo, runtimeSelector } from '../src/runtime.ts';
 
 test('working system GHC avoids downloads', async () => {
   const select = runtimeSelector(async () => {}, async () => { throw Error('unexpected download'); });

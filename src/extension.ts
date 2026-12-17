@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { bridgeFor } from "./bridge.ts";
 import { DEFAULT_TIMEOUT, MAX_CONCURRENT_CALLS, runHaskell } from "./sandbox.ts";
 
-import { runtimeSelector } from './runtime.mjs';
+import { runtimeSelector } from './runtime.ts';
 
 export { bridgeFor } from "./bridge.ts";
 

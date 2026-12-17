@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { bridgeFor } from "../src/bridge.ts";
-import { runtimeSelector } from "../src/runtime.mjs";
+import { runtimeSelector } from "../src/runtime.ts";
 import { runHaskell } from "../src/sandbox.ts";
 
 if (process.platform !== "freebsd") throw new Error("Run this test on FreeBSD");

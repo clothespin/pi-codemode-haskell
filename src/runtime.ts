@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { checkWindowsSandbox, windowsSandboxArgs } from './windows-runtime.mjs';
+import { checkWindowsSandbox, windowsSandboxArgs } from './windows-runtime.ts';
 
 const exec = promisify(execFile);
 const bridge = fileURLToPath(new URL('../haskell/Pi/Codemode.hs', import.meta.url));

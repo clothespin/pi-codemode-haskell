@@ -2,8 +2,8 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { launcher, sandboxArgs, hasPrecompiledBridge } from './launch.ts';
-import { startWindowsSandbox } from './windows-runtime.mjs';
+import { launcher, sandboxArgs, hasPrecompiledBridge } from './runtime.ts';
+import { startWindowsSandbox } from './windows-runtime.ts';
 
 const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
