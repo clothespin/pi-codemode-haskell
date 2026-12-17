@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     CHECK(mkdir(work, 0700)); CHECK(mkdir(tmp, 0700));
     char pimain[PATH_MAX], bridgepath[PATH_MAX];
     snprintf(pimain, sizeof pimain, "%s/Pi", work);
-    snprintf(bridgepath, sizeof bridgepath, "%s/Pi/Codemode.hs", pimain);
+    snprintf(bridgepath, sizeof bridgepath, "%s/Codemode.hs", pimain);
     char mainpath[PATH_MAX];
     snprintf(mainpath, sizeof mainpath, "%s/Main.hs", work);
     if (*bridge) {
