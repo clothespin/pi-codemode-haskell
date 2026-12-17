@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -28,7 +28,9 @@ export function runtimeInfo(platform = process.platform, arch = process.arch) {
 }
 const launcherFile = process.platform === 'darwin' ? `sandbox-darwin-${process.arch}`
   : process.platform === 'win32' ? `sandbox-win32-${process.arch}.exe` : `sandbox-${process.arch}`;
-export const launcher = fileURLToPath(new URL(`../native/${launcherFile}`, import.meta.url));
+export const launcher = process.platform === 'freebsd'
+  ? (process.env.PI_HASKELL_FREEBSD_BROKER || '/var/lib/pi-codemode/broker')
+  : fileURLToPath(new URL(`../native/${launcherFile}`, import.meta.url));
 
 export function darwinPackageDb(version, stores) {
   const compiler = `ghc-${version}`;
@@ -82,6 +84,7 @@ function darwinToolchain() {
 export function sandboxArgs(source, runtime, options = {}) {
   const bridgePath = options.bridge ?? bridge;
   const interactive = options.interactive ? '--interactive' : '';
+  if (process.platform === 'freebsd') return [randomBytes(16).toString('hex'), source, bridgePath];
   if (process.platform === 'win32') return windowsSandboxArgs(source, bridgePath, undefined, options);
   if (process.platform === 'darwin') {
     const tool = darwinToolchain();
@@ -155,7 +158,7 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
   let usable = false;
   let warned = false;
   return async (notify, parent) => {
-    if (!['linux', 'darwin', 'win32'].includes(process.platform)) throw new Error('Haskell codemode requires Linux, macOS or interactive Windows x64');
+    if (!['linux', 'darwin', 'win32', 'freebsd'].includes(process.platform)) throw new Error('Haskell codemode requires Linux, macOS, interactive Windows x64, or FreeBSD');
     const deadline = AbortSignal.timeout(120000);
     const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
     if (usable) return undefined;
@@ -168,12 +171,18 @@ export function runtimeSelector(probeSystem = check, install = provision, hasCom
       const mac = process.platform === 'darwin';
       const reason = String(e.stderr || e.message).trim();
       if (process.platform === 'win32') throw new Error(`Windows GHC sandbox check failed: ${reason}`);
+      const freebsd = process.platform === 'freebsd';
       if (typeof e.code === 'string' || e.code === 125 || e.signal || reason.startsWith('sandbox:')) {
-        const hint = mac ? 'the signed macOS Seatbelt launcher' : 'the launcher and unprivileged user namespaces';
+        const hint = mac ? 'the signed macOS Seatbelt launcher'
+          : freebsd ? 'the installed FreeBSD jail broker (run scripts/install-freebsd-broker.sh as root)'
+          : 'the launcher and unprivileged user namespaces';
         throw new Error(`Cannot start Haskell sandbox. Check ${hint}. ${reason}`);
       }
       if (mac) {
         throw new Error(`macOS GHC check failed. Install GHC, Aeson 2.x (cabal install --lib aeson) and Xcode Command Line Tools. ${reason.slice(0, 400)}`);
+      }
+      if (freebsd) {
+        throw new Error(`FreeBSD GHC check failed. Check the broker installation, GHC, and Aeson runtime. ${reason.slice(0, 400)}`);
       }
       if (!warned && hasCompiler()) {
         notify(`Installed GHC failed the sandbox check. Check GHC, Aeson 2.x and Template Haskell. ${reason.slice(0, 400)}`, 'warning');

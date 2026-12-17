@@ -8,7 +8,7 @@ Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unpriv
 
 On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`; the bundled runtime includes a precompiled `Pi.Codemode` package. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
 
-On Linux, macOS, and Windows, Pi keeps one warm sandboxed GHCi worker per process and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
+On Linux, macOS, and Windows, Pi keeps one warm sandboxed GHCi worker per process; FreeBSD currently starts a fresh jail per call and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
 
 On macOS, install Xcode or the Command Line Tools (`xcode-select --install`). Use GHCup or Homebrew to install GHC and Cabal, then install Aeson 2.x for that compiler. With Homebrew, run
 
@@ -61,6 +61,16 @@ wsl --list --verbose
 Open the distro and run the Linux versions of Pi and its runtime inside WSL as a regular user. Keep Pi, the extension, and its compiler cache on the distro’s Linux filesystem, such as under `~`. Install `tar` and `xz-utils` for the verified fallback, or use the distro’s `ghc` and `libghc-aeson-dev` packages for system GHC. Then run the `pi install` command above from the Linux shell.
 
 WSL2 needs a Linux kernel 5.9 or newer with unprivileged user namespaces and seccomp filtering enabled. Run `unshare --user --map-root-user true` from the distro to check the user namespace requirement. If it fails, check `wsl --list --verbose` and update WSL. With a custom kernel, check `CONFIG_USER_NS`, `CONFIG_SECCOMP`, `CONFIG_SECCOMP_FILTER`, and the distro’s user namespace policy. The launcher checks the remaining sandbox features when Pi first runs Haskell.
+
+### FreeBSD setup (experimental)
+
+FreeBSD 14.5 amd64 uses a root-installed jail broker. Install GHC and Cabal with Aeson 2.x built for that GHC, then install the broker once as root:
+
+```sh
+sudo sh scripts/install-freebsd-broker.sh /path/to/cabal/store/ghc-9.12.4-inplace
+```
+
+The installer creates the dedicated `pi-codemode` account, copies the Aeson package store and runtime template root-owned under `/var/lib/pi-codemode`, installs the setuid-root broker, and loads `nullfs`. Pi then runs each script in a no-network jail with a private scratch directory. Re-run the installer as root after upgrading the Aeson store or the broker source. See [test/freebsd-broker.md](test/freebsd-broker.md) for details.
 
 ### Windows setup
 

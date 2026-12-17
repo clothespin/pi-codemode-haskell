@@ -716,12 +716,18 @@ export const runHaskell = createHaskellRunner((source, runtime, options) => {
   return {
     child,
     kill() {
+      if (process.platform === "freebsd") {
+        try { process.kill(child.pid!, "SIGTERM"); } catch { child.kill("SIGKILL"); }
+        const backstop = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* Already exited. */ } }, 10_000).unref();
+        child.once("close", () => clearTimeout(backstop));
+        return;
+      }
       try { process.kill(-child.pid!, "SIGKILL"); } catch { child.kill("SIGKILL"); }
     },
   };
 }, () => {
-  if (!["linux", "darwin", "win32"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS or interactive Windows x64");
+  if (!["linux", "darwin", "win32", "freebsd"].includes(process.platform)) throw new Error("Haskell codemode requires Linux, macOS, interactive Windows x64, or FreeBSD");
 }, {
   interactive: true,
-  supportsInteractive: () => spawnSync(launcher, ["--probe-interactive"], { timeout: 2000, stdio: "ignore" }).status === 0,
+  supportsInteractive: () => process.platform !== "freebsd" && spawnSync(launcher, ["--probe-interactive"], { timeout: 2000, stdio: "ignore" }).status === 0,
 });

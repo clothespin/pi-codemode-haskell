@@ -1,28 +1,34 @@
-# FreeBSD broker feasibility
+# FreeBSD jail broker
 
-Pi itself runs on FreeBSD: the 14.5 amd64 VM used for this work runs Node 22.24, GHC 9.12.4, Cabal 3.16, and Aeson 2.2.3.0 from the official packages.
+Pi runs on FreeBSD 14.5 amd64 with Node 22.24, GHC 9.12.4, Cabal 3.16, and Aeson 2.2.3.0. Because FreeBSD `jail` and file-system mounts are privileged, Pi stays an ordinary user process and calls a root-installed broker once per script.
 
-The minimum viable strong boundary is a **one-time root-installed jail broker**. Pi remains an ordinary user process for every session. The broker would be installed root-owned and setuid-root (or invoked through a root-owned service), accept only a random per-run hexadecimal session ID plus two caller-owned source files, and reject all jail parameters, executable paths, and template paths from the caller.
+`native/sandbox-freebsd-broker.c` implements the broker and `scripts/install-freebsd-broker.sh` is the root installer. The broker is installed root-owned mode 4555 at `/var/lib/pi-codemode/broker`; it accepts only a random hexadecimal session ID plus two caller-owned source files and rejects all caller-supplied jail parameters, executable paths, and template paths. It copies the sources into a root-owned session input directory and builds a jail root from fixed read-only nullfs mounts (`/bin`, `/lib`, `/libexec`, `/sbin`, `/usr/bin`, `/usr/lib`, `/usr/libexec`, `/usr/share`, `/usr/local`), a minimal `/etc`, the root-owned Aeson package store, and a fresh writable scratch directory. The jail runs the fixed `/runner` as the dedicated `pi-codemode` UID/GID (981 by default) with resource limits. The broker unmounts every file system and removes the session tree on normal exit, errors, and SIGTERM/SIGINT/SIGHUP.
 
-`native/sandbox-freebsd-broker.c` is an incomplete prototype and currently fails safely: the fixed jail template is not yet populated with the compiler/runtime, source staging is not yet mounted into the jail, and the privileged installer is not implemented. **Do not install it setuid.** Before installation it still needs:
+## Install
 
-- a fixed jail template containing the exact GHC/Aeson runtime and a fixed runner;
-- a safe template/session layout, preferably with `nullfs` mounts rather than the prototype's shell-based cleanup;
-- a root-owned installation path and parent directories;
-- an installer that verifies and installs the broker and runtime template root-owned, setuid only on the broker, with protected parent directories and recorded digests;
-- a dedicated unprivileged execution UID/GID and supplementary-group clearing;
-- explicit resource limits and a tested cancellation protocol;
-- installation-time hash/signature verification, with the broker and template immutable to Pi users;
-- compilation and end-to-end testing on the target FreeBSD release.
+Build Aeson 2.x for the system GHC (for example with `cabal install --lib aeson`), then run the installer once as root with the resulting Cabal store:
 
-The prototype deliberately keeps the future privileged interface small: no arbitrary jail flags, network addresses, mount sources, commands, or user IDs are accepted. A checksum performed by Pi is not a trust boundary; the eventual installer must set and verify ownership/modes and establish the broker/template digests in root-owned storage.
+```sh
+sudo sh scripts/install-freebsd-broker.sh /home/pi/.local/state/cabal/store/ghc-9.12.4-inplace
+```
 
-## Current VM findings
+The installer creates the `pi-codemode` user/group, copies the store root-owned and rewrites its package database paths to `/opt/pi-codemode/store/...`, builds the broker, installs the runner and minimal `/etc` template, loads `nullfs`, and records hashes in `/var/lib/pi-codemode/manifest.sha256`. Re-run it as root after upgrading the store or broker source. The extension selects the broker automatically on FreeBSD; no other extension configuration is needed.
 
-- FreeBSD 14.5 amd64 UFS cloud image boots under QEMU.
-- `jail` creation is privileged; a normal user receives `Operation not permitted`.
-- A root-created jail with `ip4=disable`, `ip6=disable`, `allow.raw_sockets=0`, `allow.mount=0`, `allow.set_hostname=0`, and `allow.sysvipc=0` starts successfully once a minimal runtime root is supplied.
-- `jail -r` removes the jail and reaps its processes. The first minimal test was not yet a complete GHC jail because its root filesystem was intentionally incomplete.
-- Aeson 2.2.3.0 builds successfully with the packaged GHC 9.12.4.
+## Validation
 
-BSD support remains experimental and is not enabled by the extension. The broker is the accepted deployment compromise: users do not escalate for each Pi session, but an administrator must install and audit it once.
+On the FreeBSD 14.5 VM, run the end-to-end smoke test as the ordinary `pi` user:
+
+```sh
+cd /home/pi/pi-codemode-haskell
+node --experimental-strip-types test/freebsd-runtime-smoke.mts
+```
+
+It verifies GHC/Aeson/Template Haskell, tool round-trips and Unicode output, denial of access to the checkout and a private home file during both compilation and execution, scratch reset between runs, read-only mounted sources, and cancellation/deadline cleanup. After it passes, `jail -l`, `mount | grep pi-codemode`, and `ls /var/run/pi-codemode-sessions` show no leftover jail, mounts, or session directories.
+
+## Limitations
+
+- FreeBSD currently starts a fresh jail per call (no warm GHCi worker).
+- The execution account is fixed at UID/GID 981; the installer fails if it is already in use.
+- Nullfs mounts expose read-only system trees such as `/usr/local` inside the jail; no home, checkout, or network address is mounted.
+- There is no scratch disk quota yet.
+- GitHub Actions has no FreeBSD runner, so this test is run manually on the FreeBSD 14.5 QEMU VM rather than in CI.

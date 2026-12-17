@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package", "haskell", "codemode"],
-  "files": ["src", "haskell", "native", "scripts/prepare-windows-runtime.ps1"],
+  "files": ["src", "haskell", "native", "scripts/prepare-windows-runtime.ps1", "scripts/install-freebsd-broker.sh"],
   "pi": { "extensions": ["./src/extension.ts"] },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*", "typebox": "*" },
   "scripts": { "test": "bun test", "postinstall": "node src/install.mjs" }
