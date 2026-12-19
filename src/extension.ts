@@ -135,17 +135,13 @@ export default function (pi: ExtensionAPI) {
               return '```json\n' + JSON.stringify(parsed, null, 2) + '\n```';
             } catch { /* fall through */ }
           }
-          // Wrap multi-line or code-like output in fenced blocks for syntax highlighting
+          // Wrap multi-line or code-like output in fenced blocks for readability
           if (line.includes('\n') || /^(pub |fn |def |import |class |struct |module )/.test(trimmed)) {
             let lang = 'text';
             if (/pub struct|pub fn|fn \w+\s*\(|impl /m.test(line)) lang = 'rust';
             else if (/import Data\.|import Pi\.Codemode|main :: IO/.test(line)) lang = 'haskell';
             else if (/^\s*\{|\[\s*\w+/.test(line)) lang = 'json';
-            // Apply syntax highlighting for the block preview
-            const highlighted = highlightCode(line, lang === 'text' ? undefined : lang);
-            // highlightCode returns string[]; join for output
-            const pretty = Array.isArray(highlighted) ? highlighted.join('\n') : highlighted;
-            return '```' + lang + '\n' + pretty + '\n```';
+            return '```' + lang + '\n' + line + '\n```';
           }
           return line;
         });
