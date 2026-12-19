@@ -1,10 +1,11 @@
 {
-  "name": "pi-codemode-haskell",
+  "name": "@clothespin/pi-codemode-haskell",
   "description": "Call Pi tools and filter their results in sandboxed Haskell.",
   "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package", "haskell", "codemode"],
+  "publishConfig": { "access": "public" },
   "files": ["src", "haskell", "native", "scripts/prepare-windows-runtime.ps1", "scripts/install-freebsd-broker.sh"],
   "pi": { "extensions": ["./src/extension.ts"] },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*", "typebox": "*" },
