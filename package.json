@@ -1,7 +1,7 @@
 {
   "name": "pi-codemode-haskell",
   "description": "Call Pi tools and filter their results in sandboxed Haskell.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "keywords": ["pi-package", "haskell", "codemode"],
