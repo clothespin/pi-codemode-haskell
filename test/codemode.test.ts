@@ -21,6 +21,67 @@ test("registers only codemode_haskell and leaves JavaScript codemode untouched",
   expect(registrations[0]).toMatchObject({ name: "codemode_haskell", exposure: "model-only" });
 });
 
+test("explains when to use Haskell orchestration", () => {
+  const registrations: any[] = [];
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+  } as unknown as ExtensionAPI);
+  expect(registrations[0].description).toContain("Bash/Python");
+  expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
+  expect(registrations[0].promptGuidelines).toEqual(expect.arrayContaining([
+    expect.stringContaining("codemode_haskell"),
+    expect.stringContaining("Bash/Python"),
+  ]));
+});
+
+test("adds a system reminder section when codemode_haskell is active", () => {
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: () => {},
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+  } as unknown as ExtensionAPI);
+  const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[], sections: {} as Record<string, string> };
+  expect(handlers.before_agent_start({ systemPromptOptions }, {})).toBeUndefined();
+  expect(systemPromptOptions.sections.codemode_haskell_reminder).toContain("codemode_haskell");
+  expect(systemPromptOptions.sections.codemode_haskell_reminder).toContain("Bash/Python");
+  expect(systemPromptOptions.promptGuidelines).toEqual([]);
+  const inactive = { selectedTools: ["bash"], promptGuidelines: [] as string[], sections: {} as Record<string, string> };
+  expect(handlers.before_agent_start({ systemPromptOptions: inactive }, {})).toBeUndefined();
+  expect(inactive.sections).toEqual({});
+});
+
+test("selects the configured prompt language", () => {
+  const registrations: any[] = [];
+  const littleChineseHandlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { littleChineseHandlers[name] = handler; },
+    getSettings: () => ({ promptLanguage: "aLittleChinese" }),
+  } as unknown as ExtensionAPI);
+  expect(registrations[0].description).toContain("Use for complex tool work");
+  expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
+  const reminder = (handlers: Record<string, Function>) => {
+    const sections: Record<string, string> = {};
+    handlers.before_agent_start({
+      systemPromptOptions: { selectedTools: ["codemode_haskell"], promptGuidelines: [], sections },
+    }, {});
+    return sections.codemode_haskell_reminder;
+  };
+  expect(reminder(littleChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
+  const veryChinese: any[] = [];
+  const veryChineseHandlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => veryChinese.push(tool),
+    on: (name: string, handler: Function) => { veryChineseHandlers[name] = handler; },
+    getSettings: () => ({ promptLanguage: "veryChinese" }),
+  } as unknown as ExtensionAPI);
+  expect(veryChinese[0].description).toContain("复杂工具任务");
+  expect(veryChinese[0].promptSnippet).toContain("执行复杂工具任务");
+  expect(reminder(veryChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
+});
+
 test("runs Haskell and emits filtered Unicode output", async () => {
   const result = await runHaskell(prelude + `main = do
   emit "λ"
@@ -70,6 +131,25 @@ test("reports compile errors, without running any calls", async () => {
   const result = await runHaskell(prelude + "main = undefinedName", unexpected);
   expect(result.error).toBeDefined();
   expect(result.stderr).toContain("undefinedName");
+});
+
+test("compiles idiomatic Aeson code without pragmas or extra imports", async () => {
+  const result = await runHaskell(`import Pi.Codemode
+import Data.Aeson
+
+main :: IO ()
+main = do
+  r <- callTool "echo" (object ["command" .= ("hi" :: String), "timeout" .= (30 :: Int)])
+  emit r
+  emit (show (length "abc"))`, async req => ({ value: { echoed: req.args } }));
+  expect(result.error).toBeUndefined();
+  expect(result.stderr).toBe("");
+  expect(result.output).toEqual(['{"echoed":{"command":"hi","timeout":30}}', "3"]);
+});
+
+test("keeps original line numbers in diagnostics", async () => {
+  const result = await runHaskell("main = do\n  emit \"a\"\n  undefinedName", unexpected);
+  expect(result.stderr).toMatch(/Main\.hs:3:/);
 });
 
 test("has neither the checkout nor inherited environment", async () => {
@@ -122,7 +202,7 @@ test("runs independent calls concurrently, preserves input order, and sequences 
     return n === 3 ? { error: "denied" } : { value: n };
   });
   expect(result.error).toBeUndefined();
-  expect(peak).toBe(MAX_CONCURRENT_CALLS);
+  expect(peak).toBe(Math.min(MAX_CONCURRENT_CALLS, 6));
   expect(finished[0]).not.toBe(1);
   expect(result.output).toEqual(["after", "1", "2", "denied", "4", "5", "6"]);
 });
@@ -130,7 +210,7 @@ test("runs independent calls concurrently, preserves input order, and sequences 
 test("cancelling a batch aborts active calls without starting queued calls", async () => {
   const parent = new AbortController();
   const active: AbortSignal[] = [];
-  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 8 (ToolCall "wait" (object []))) >> pure ()', async (_req, signal) => {
+  const result = await runHaskell(prelude + 'main = concurrentlyTools (replicate 128 (ToolCall "wait" (object []))) >> pure ()', async (_req, signal) => {
     active.push(signal);
     if (active.length === MAX_CONCURRENT_CALLS) parent.abort();
     return new Promise(() => {});
@@ -180,6 +260,29 @@ main = emitJson (toJSON $(do
   if or visible then fail "host files visible during compilation" else [| True |]))`, unexpected);
   expect(result.error).toBeUndefined();
   expect(result.output).toEqual(['true']);
+});
+
+test("environment and working directory changes do not leak between runs", async () => {
+  const first = await runHaskell(`import System.Environment (setEnv)
+import System.Directory (setCurrentDirectory)
+import Pi.Codemode
+import Data.Aeson
+main = do
+  setEnv "CODEMODE_LEAK" "yes"
+  setCurrentDirectory "/"
+  emitJson (toJSON (1 :: Int))`, unexpected);
+  expect(first.error).toBeUndefined();
+  expect(first.output).toEqual(["1"]);
+  const second = await runHaskell(`import System.Environment (lookupEnv)
+import System.Directory (getCurrentDirectory)
+import Pi.Codemode
+import Data.Aeson
+import qualified Data.Text as T
+main = do
+  lookupEnv "CODEMODE_LEAK" >>= emitJson . toJSON
+  getCurrentDirectory >>= emit . T.pack`, unexpected);
+  expect(second.output?.[0]).toBe("null");
+  expect(second.output?.[1]).not.toBe("/");
 });
 
 test("scratch writes are private and mounted sources are read-only", async () => {

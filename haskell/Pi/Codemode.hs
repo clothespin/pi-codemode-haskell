@@ -4,7 +4,7 @@ module Pi.Codemode
   , listTools, describeTool, emit, emitJson
   ) where
 
-import Data.Aeson (Value(..), object, (.=), encode, eitherDecodeStrict')
+import Data.Aeson (ToJSON, Value(..), object, (.=), encode, eitherDecodeStrict')
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as LBS
@@ -62,8 +62,8 @@ listTools = request (object ["op" .= String "list"]) >>= unwrap
 describeTool :: Text -> IO Value
 describeTool name = request (object ["op" .= String "describe", "name" .= name]) >>= unwrap
 
-emit :: Text -> IO ()
-emit value = emitJson (String value)
+emit :: ToJSON a => a -> IO ()
+emit = emitJson
 
-emitJson :: Value -> IO ()
+emitJson :: ToJSON a => a -> IO ()
 emitJson value = send (object ["op" .= String "emit", "value" .= value])

@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -28,11 +29,34 @@ static void put(const char *file, const char *value) {
     CHECK(close(fd));
 }
 
+static void hide_tree(const char *path) {
+    if (access(path, F_OK) != 0) return;
+    if (mount("tmpfs", path, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV, "size=1m") < 0) {
+        fprintf(stderr, "sandbox: hide %s: %s\n", path, strerror(errno));
+        _exit(125);
+    }
+}
+
 static void bind_ro(const char *src, const char *dest, int dir) {
     if (dir) CHECK(mkdir(dest, 0755));
     else CHECK(close(creat(dest, 0600)));
-    CHECK(mount(src, dest, NULL, MS_BIND, NULL));
-    CHECK(mount(NULL, dest, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL));
+    int recursive = 0;
+    if (mount(src, dest, NULL, MS_BIND, NULL) < 0) {
+        // WSL2 rejects some non-recursive binds; retry recursively and hide host-only submounts.
+        if (errno != EINVAL || mount(src, dest, NULL, MS_BIND | MS_REC, NULL) < 0) {
+            fprintf(stderr, "sandbox: bind mount %s -> %s: %s\n", src, dest, strerror(errno));
+            _exit(125);
+        }
+        recursive = 1;
+    }
+    if (recursive && dir && strcmp(dest, "usr/lib") == 0) {
+        hide_tree("usr/lib/wsl");
+        hide_tree("usr/lib/modules");
+    }
+    if (mount(NULL, dest, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL) < 0) {
+        fprintf(stderr, "sandbox: remount %s read-only: %s\n", dest, strerror(errno));
+        _exit(125);
+    }
 }
 
 static void limit(int resource, rlim_t value) {
@@ -71,7 +95,10 @@ static void restrict_process(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 125;
+    if (argc == 2 && strcmp(argv[1], "--probe-interactive") == 0) return 0;
+    if (argc != 4 && argc != 5) return 125;
+    int interactive = argc == 5 && strcmp(argv[4], "--interactive") == 0;
+    if (argc == 5 && !interactive) return 125;
     char uid[48], gid[48];
     snprintf(uid, sizeof uid, "0 %u 1\n", getuid());
     snprintf(gid, sizeof gid, "0 %u 1\n", getgid());
@@ -133,9 +160,12 @@ int main(int argc, char **argv) {
     CHECK(symlink("usr/lib", "lib64"));
 #endif
 
-    CHECK(mkdir("work", 0755)); CHECK(mkdir("work/Pi", 0755));
+    CHECK(mkdir("work", 0755));
     bind_ro(argv[1], "work/Main.hs", 0);
-    bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
+    if (*argv[2]) {
+        CHECK(mkdir("work/Pi", 0755));
+        bind_ro(argv[2], "work/Pi/Codemode.hs", 0);
+    }
     CHECK(mkdir("tmp", 0700));
     CHECK(mount("tmpfs", "tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=64m"));
     CHECK(mkdir("dev", 0755));
@@ -146,9 +176,25 @@ int main(int argc, char **argv) {
     limit(RLIMIT_AS, 2147483648UL); limit(RLIMIT_CPU, 30); limit(RLIMIT_CORE, 0);
     restrict_process();
     char *env[] = {"HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", "PATH=/usr/bin:/bin", NULL};
-    char *args[] = {"/usr/lib/ghc/bin/ghc", "-B/usr/lib/ghc", "-ignore-dot-ghci", "-package-env", "-", "-package=aeson", "Main.hs", "-e", "main", NULL};
-    if (!bundled) args[1] = "/usr/bin/ghc";
-    char **cmd = args + !bundled;
-    execve(*cmd, cmd, env);
+    if (interactive) {
+        char *iargs[16]; int n = 0;
+        if (bundled) {
+            iargs[n++] = "/usr/lib/ghc/bin/ghc";
+            iargs[n++] = "-B/usr/lib/ghc";
+        } else {
+            iargs[n++] = "/usr/bin/ghc";
+        }
+        iargs[n++] = "-ignore-dot-ghci"; iargs[n++] = "-package-env"; iargs[n++] = "-";
+        if (bundled && access("/usr/lib/ghc/pi-codemode/db/package.cache", R_OK) == 0) {
+            iargs[n++] = "-package-db"; iargs[n++] = "/usr/lib/ghc/pi-codemode/db";
+        }
+        iargs[n++] = "-package=aeson"; iargs[n++] = "-i."; iargs[n++] = "--interactive"; iargs[n++] = NULL;
+        execve(iargs[0], iargs, env);
+    } else {
+        char *args[] = {"/usr/lib/ghc/bin/ghc", "-B/usr/lib/ghc", "-ignore-dot-ghci", "-package-env", "-", "-package=aeson", "Main.hs", "-e", "main", NULL};
+        if (!bundled) args[1] = "/usr/bin/ghc";
+        char **cmd = args + !bundled;
+        execve(*cmd, cmd, env);
+    }
     perror("GHC"); return 127;
 }

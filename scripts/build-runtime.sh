@@ -26,13 +26,41 @@ while read -r file; do
   esac
 done < files
 cp -L "$loader" root/usr/lib/
+# Precompile the Pi.Codemode bridge into a small package database so each
+# sandboxed GHCi worker loads it without re-typechecking against Aeson.
+mkdir -p root/usr/lib/ghc/pi-codemode/pkg/Pi root/usr/lib/ghc/pi-codemode/lib root/usr/lib/ghc/pi-codemode/db
+ghc_version=$(ghc --numeric-version)
+ghc -ignore-dot-ghci -dynamic -fPIC -hisuf dyn_hi -osuf dyn_o -package-env - -package=base -package=aeson -this-unit-id pi-codemode-0.1.0 -c Pi/Codemode.hs
+cp Pi/Codemode.dyn_hi root/usr/lib/ghc/pi-codemode/pkg/Pi/
+ghc -ignore-dot-ghci -shared -dynamic -package-env - -package=base -package=aeson -this-unit-id pi-codemode-0.1.0 Pi/Codemode.dyn_o -o "root/usr/lib/ghc/pi-codemode/lib/libHSpi-codemode-0.1.0-ghc$ghc_version.so"
+cat > root/usr/lib/ghc/pi-codemode/db/pi-codemode-0.1.0.conf <<EOF
+name: pi-codemode
+version: 0.1.0
+visibility: public
+id: pi-codemode-0.1.0
+key: pi-codemode-0.1.0
+exposed: True
+exposed-modules: Pi.Codemode
+import-dirs: /usr/lib/ghc/pi-codemode/pkg
+library-dirs: /usr/lib/ghc/pi-codemode/pkg
+library-dirs-static: /usr/lib/ghc/pi-codemode/pkg
+dynamic-library-dirs: /usr/lib/ghc/pi-codemode/lib
+hs-libraries: HSpi-codemode-0.1.0
+depends:
+    $(ghc-pkg field base id --simple-output)
+    $(ghc-pkg field aeson id --simple-output)
+    $(ghc-pkg field bytestring id --simple-output)
+    $(ghc-pkg field text id --simple-output)
+EOF
+ghc-pkg --package-db="$PWD/root/usr/lib/ghc/pi-codemode/db" recache
+rm -f root/usr/lib/ghc/pi-codemode/db/package.cache.lock
 mkdir -p root/usr/bin root/usr/lib/ghc/bin
 gcc -Os -s -DTRIPLET=\"$triplet\" library-path.c -o root/usr/bin/"$triplet"-gcc
 cp /usr/lib/ghc/bin/ghc root/usr/lib/ghc/bin/
 cp /var/lib/ghc/package.conf.d/package.cache root/usr/lib/ghc/package.conf.d/
 for dir in root/usr/lib/ghc/* root/usr/lib/haskell-packages/ghc/lib/*-linux-ghc-*/*; do
   [[ -d $dir ]] || continue
-  case $dir in */package.conf.d) continue;; esac
+  case $dir in */package.conf.d|*/pi-codemode) continue;; esac
   find "${dir#root}" -name '*.dyn_hi' -exec cp --parents -t root {} +
 done
 while read -r pkg; do

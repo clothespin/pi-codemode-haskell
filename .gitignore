@@ -3,3 +3,4 @@ node_modules/
 ghc-linux-*.tar.xz
 *.hi
 *.o
+.ralph/

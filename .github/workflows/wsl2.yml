@@ -1,0 +1,42 @@
+name: Check WSL2 sandbox
+on: [workflow_dispatch, pull_request]
+permissions:
+  contents: read
+jobs:
+  wsl2:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Vampire/setup-wsl@f40fb59d850112c9a292b0218bca8271305b9127 # v5.0.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+          additional-packages: git curl ca-certificates unzip xz-utils ghc libghc-aeson-dev
+          wsl-shell-user: pi-test
+      - name: Verify WSL2 and stage the checkout on its Linux filesystem
+        shell: wsl-bash -u root {0}
+        run: |
+          uname -r
+          uname -r | grep -qi 'microsoft-standard'
+          install -d -o pi-test -g "$(id -gn pi-test)" /home/pi-test/project
+          git -c safe.directory="$PWD" archive HEAD |
+            runuser -u pi-test -- tar -xf - -C /home/pi-test/project
+      - name: Test both compiler paths as an unprivileged user
+        shell: wsl-bash {0}
+        run: |
+          test "$(id -u)" -ne 0
+          export PATH=/usr/bin:/bin
+          unshare --user --map-root-user true
+          cd ~/project
+          curl --fail --silent --show-error --location https://bun.sh/install | bash
+          export PATH="$HOME/.bun/bin:$PATH"
+          bun install --ignore-scripts
+          bun -e 'import { runtimeSelector } from "./src/runtime.ts";
+            await runtimeSelector(undefined, async () => { throw new Error("Expected system GHC"); })(console.error)'
+          bun test
+          PI_HASKELL_TEST_RUNTIME="$(bun -e 'import { provision } from "./src/runtime.ts";
+            console.log(await provision(process.argv[1], console.error))' "$HOME/.cache/pi-codemode-haskell")"
+          export PI_HASKELL_TEST_RUNTIME
+          test -x "$PI_HASKELL_TEST_RUNTIME/usr/lib/ghc/bin/ghc"
+          bun test

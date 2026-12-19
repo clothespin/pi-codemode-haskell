@@ -4,13 +4,23 @@ Let Pi call several tools, process their results in Haskell, and return just the
 
 ## Get started
 
-Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled), or macOS 15+ on Apple Silicon. The extension includes a native sandbox launcher; no bubblewrap or prlimit installation is needed.
+Use Pi with `ctx.executeTool` on Linux x86-64 and ARM64 (kernel 5.9+ with unprivileged user namespaces and seccomp enabled), macOS 15+ on Apple Silicon and Intel, or an interactive Windows x64 session. The extension includes native sandbox launchers; no bubblewrap or prlimit installation is needed.
 
-On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
+On Linux, Pi prefers `/usr/bin/ghc` with Aeson 2.x and Template Haskell. If the sandbox check fails, setup tries a verified 35–43 MB runtime download using `tar` and `xz`; the bundled runtime includes a precompiled `Pi.Codemode` package. It warns if it detects an existing compiler, including a home-only GHCup install that the sandbox cannot see. Other Linux architectures require a matching native launcher and system GHC.
 
-On macOS, install GHC with Aeson 2.x and Template Haskell (for example with GHCup and `cabal install --lib aeson`). The extension uses that compiler with the system Command Line Tools or Xcode for linking. There is no bundled macOS runtime yet.
+On Linux, macOS, and Windows, Pi keeps one warm sandboxed GHCi worker per process; FreeBSD currently starts a fresh jail per call and reloads the user's script for each call, avoiding GHC startup on repeat calls. Between scripts the worker resets the working directory, environment, and scratch directory and reloads `Main`.
 
-Setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
+On macOS, install Xcode or the Command Line Tools (`xcode-select --install`). Use GHCup or Homebrew to install GHC and Cabal, then install Aeson 2.x for that compiler. With Homebrew, run
+
+```sh
+brew install ghc cabal-install
+cabal update
+cabal install --lib aeson --constraint='aeson >= 2 && < 3'
+```
+
+On first use, Pi looks for GHC on `PATH`, then in `~/.ghcup/bin` and the standard Homebrew and system locations. It checks the matching Cabal package database and runs a sandboxed Template Haskell test. If the check fails, fix the installation and retry. macOS requires a local GHC installation.
+
+Linux setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
 Install from GitHub and restart Pi:
 
@@ -28,7 +38,54 @@ For a permanent install, run `pi install "$PWD"` here and restart Pi. The extens
 
 > Use codemode_haskell to read README.md and package.json concurrently and show only the first line of each.
 
+Set the prompt language in `~/.pi/agent/settings.json` or the trusted project `.pi/settings.json`:
+
+```json
+{"promptLanguage":"english"}
+```
+
+Choices: `english` (English startup + English turn reminder; default), `aLittleChinese` (English startup + Simplified Chinese turn reminder), or `veryChinese` (Simplified Chinese for both). The setting is read when the extension loads; restart or reload Pi after changing it.
+
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
+
+### Windows with WSL2 (preview)
+
+From PowerShell, install or update WSL, then confirm your distro shows `VERSION 2` with `wsl --list --verbose`.
+
+```powershell
+wsl --install -d Ubuntu-24.04
+wsl --update
+wsl --list --verbose
+```
+
+Open the distro and run the Linux versions of Pi and its runtime inside WSL as a regular user. Keep Pi, the extension, and its compiler cache on the distro’s Linux filesystem, such as under `~`. Install `tar` and `xz-utils` for the verified fallback, or use the distro’s `ghc` and `libghc-aeson-dev` packages for system GHC. Then run the `pi install` command above from the Linux shell.
+
+WSL2 needs a Linux kernel 5.9 or newer with unprivileged user namespaces and seccomp filtering enabled. Run `unshare --user --map-root-user true` from the distro to check the user namespace requirement. If it fails, check `wsl --list --verbose` and update WSL. With a custom kernel, check `CONFIG_USER_NS`, `CONFIG_SECCOMP`, `CONFIG_SECCOMP_FILTER`, and the distro’s user namespace policy. The launcher checks the remaining sandbox features when Pi first runs Haskell.
+
+### FreeBSD setup (experimental)
+
+FreeBSD 14.5 amd64 uses a root-installed jail broker. Install GHC and Cabal with Aeson 2.x built for that GHC, then install the broker once as root:
+
+```sh
+sudo sh scripts/install-freebsd-broker.sh /path/to/cabal/store/ghc-9.12.4-inplace
+```
+
+The installer creates the dedicated `pi-codemode` account, copies the Aeson package store and runtime template root-owned under `/var/lib/pi-codemode`, installs the setuid-root broker, and loads `nullfs`. Pi then runs each script in a no-network jail with a private scratch directory. Re-run the installer as root after upgrading the Aeson store or the broker source. See [test/freebsd-broker.md](test/freebsd-broker.md) for details.
+
+### Windows setup
+
+Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core x64 is the local test target; SSH, services, Session 0, and Windows ARM64 are not supported. The extension refuses to run if the sandbox check fails.
+
+1. Extract a **dedicated copy** of the [GHC Windows x64 bindist](https://www.haskell.org/ghc/download_ghc_9_10_3.html) into a directory you own. Do not use a shared or system compiler installation, or a directory with junctions. Install Cabal separately and leave `X:` unused. GHC 9.10.3 with Aeson 2.2.3.0 is the tested combination.
+2. From a checkout, build the private Cabal store and point Pi at it:
+
+   ```powershell
+   .\scripts\prepare-windows-runtime.ps1 -Bindist C:\path\to\ghc-9.10.3
+   $env:PI_HASKELL_WINDOWS_RUNTIME = 'C:\path\to\ghc-9.10.3'
+   pi -e ./src/extension.ts --tools +codemode_haskell
+   ```
+
+   Preparation builds Aeson and the precompiled `Pi.Codemode` package once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher grants its sandbox read/execute access to that directory and maps it to `X:` only in your logon session while the sandboxed worker is running.
 
 ## Why Haskell? Stop at the first match
 
@@ -87,13 +144,13 @@ main = do
 
 - Discover tools with `listTools` and `describeTool name`. Keep the tools you need active. Neither codemode runner can be nested.
 - Use `callTool name args` in `do` order for dependent steps. It returns an Aeson `Value` (structured data or text). Use `tryTool` to handle failures as `Left` instead of stopping.
-- `concurrentlyTools` runs up to four independent calls at once and returns `Either Text Value` results in input order. Don't share the bridge across Haskell threads.
+- `concurrentlyTools` runs up to 128 independent calls at once and returns `Either Text Value` results in input order. Pi allows at most 128 tool/discovery requests per script, so batches above that size are rejected before dispatch. Don't share the bridge across Haskell threads.
 - Use `emit` for text and `emitJson` for JSON. Standard input and output belong to the bridge; use stderr for diagnostics.
 
 ## Isolation and limits
 
-On Linux, compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`. On macOS, they run under a bundled, ad-hoc-signed Seatbelt profile that denies filesystem and network access except the compiler toolchain, staged sources and a private per-run scratch directory (use `TMPDIR`; `/tmp` is not writable). In both cases the checkout, home directory and host environment are inaccessible, including during Template Haskell compilation. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
+On Linux, compilation and execution run in private Linux namespaces with read-only compiler files and a disposable `/tmp`. On macOS, they run under a bundled, ad-hoc-signed Seatbelt profile that denies filesystem and network access except the compiler toolchain, staged sources and a private per-run scratch directory (use `TMPDIR`; `/tmp` is not writable). Windows uses a Less Privileged AppContainer with no network capabilities, a minimal environment, read-only inputs and compiler files, and private scratch. Both compilation (including Template Haskell) and execution are sandboxed. There is no unsandboxed fallback. **Nested tools still have their normal Pi permissions.** Cancellation signals active calls; it cannot undo changes.
 
-The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there.
+The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there. The Windows job limits the whole process tree to 2 GiB of committed memory and 32 active processes; the warm worker relies on the wall-clock deadline rather than an aggregate CPU limit. Windows does not impose a scratch disk quota.
 
 To run the tests locally, install the peer dependencies with `bun install` and run `bun test`.
