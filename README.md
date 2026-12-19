@@ -22,7 +22,13 @@ On first use, Pi looks for GHC on `PATH`, then in `~/.ghcup/bin` and the standar
 
 Linux setup runs at installation or on first use if install scripts were skipped. The fallback stays in `$XDG_CACHE_HOME/pi-codemode-haskell` (default `~/.cache/pi-codemode-haskell`). Each fallback invocation checks system GHC again. A script error never triggers a download or a second execution.
 
-Install from GitHub and restart Pi:
+Install from npm or GitHub and restart Pi:
+
+```sh
+pi install npm:@clothespin/pi-codemode-haskell
+```
+
+Or from GitHub:
 
 ```sh
 pi install git:github.com/clothespin/pi-codemode-haskell
