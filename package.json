@@ -36,7 +36,7 @@
   "scripts": {
     "test": "bun test",
     "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test-roam/*.test.ts\"",
-    "postinstall": "node --experimental-strip-types src/install.mjs"
+    "postinstall": "node src/install.mjs"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.11.0",
