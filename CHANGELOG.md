@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tool results are formatted in the terminal: JSON and shown Aeson values (`Object (fromList …)`) are pretty-printed, strings containing newlines appear as real lines, and recognized code and diffs are syntax-highlighted. The model still receives the original plain text.
+
 ## [0.2.0] - 2026-12-18
 
 First npm release. Platform support expands from Linux-only to four platforms, and the sandbox gains a warm GHCi worker.

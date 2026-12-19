@@ -3,6 +3,7 @@ import { highlightCode, keyHint, type ExtensionAPI } from "@earendil-works/pi-co
 import { Type } from "typebox";
 import { bridgeFor } from "./bridge.ts";
 import { DEFAULT_TIMEOUT, MAX_CONCURRENT_CALLS, runHaskell } from "./sandbox.ts";
+import { renderOutput } from "./render.ts";
 
 import { runtimeSelector } from './runtime.ts';
 
@@ -109,6 +110,19 @@ export default function (pi: ExtensionAPI) {
       view.setText(parts.join("\n"));
       return view;
     },
+    // Formatting belongs here, not in execute: the model reads execute's text.
+    renderResult(result, { expanded }, theme, context) {
+      const view = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
+      const text = result.content.map(part => part.type === "text" ? part.text : "").join("\n");
+      view.setText(renderOutput({
+        text,
+        script: typeof context.args?.code === "string" ? context.args.code : "",
+        expanded,
+        isError: context.isError,
+        expandHint: () => context.keyHint("app.tools.expand", "to expand"),
+      }, theme));
+      return view;
+    },
 
     parameters: localizedParameters(language),
     exposure: "model-only",
@@ -125,30 +139,9 @@ export default function (pi: ExtensionAPI) {
         else console.error(message);
       }, signal);
       const result = await runHaskell(code, bridgeFor(ctx, name => guidelines.get(name) ?? []), signal, timeout_ms ?? DEFAULT_TIMEOUT, runtime);
-      const formatOutputLines = (lines: string[]): string[] => {
-        return lines.map(line => {
-          const trimmed = line.trimStart();
-          // Pretty-print JSON objects/arrays, interpreting escape sequences
-          if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-            try {
-              const parsed = JSON.parse(line);
-              return '```json\n' + JSON.stringify(parsed, null, 2) + '\n```';
-            } catch { /* fall through */ }
-          }
-          // Wrap multi-line or code-like output in fenced blocks for readability
-          if (line.includes('\n') || /^(pub |fn |def |import |class |struct |module )/.test(trimmed)) {
-            let lang = 'text';
-            if (/pub struct|pub fn|fn \w+\s*\(|impl /m.test(line)) lang = 'rust';
-            else if (/import Data\.|import Pi\.Codemode|main :: IO/.test(line)) lang = 'haskell';
-            else if (/^\s*\{|\[\s*\w+/.test(line)) lang = 'json';
-            return '```' + lang + '\n' + line + '\n```';
-          }
-          return line;
-        });
-      };
       const text = [
         `Haskell script ${result.error ? "failed" : "completed"} (${result.elapsedMs} ms)`,
-        ...formatOutputLines(result.output),
+        ...result.output,
         ...(result.stderr.trim() ? [`Diagnostics:\n${result.stderr.trimEnd()}`] : []),
         ...(result.error ? [`Script error: ${result.error}`] : []),
       ].join("\n");
