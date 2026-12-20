@@ -6,7 +6,7 @@ import { renderOutput } from '../src/render.ts';
 test('renders streaming, collapsed and expanded Haskell without the argument envelope', () => {
   initTheme('dark', false);
   let tool!: Parameters<ExtensionAPI['registerTool']>[0];
-  register({ registerTool: definition => { tool = definition; } } as ExtensionAPI);
+  register({ registerTool: definition => { tool = definition; }, getSettings: () => ({}) } as unknown as ExtensionAPI);
   const theme = { fg: (_: string, s: string) => s, bold: (s: string) => s } as Theme;
   const render = tool.renderCall!;
   const context = { expanded: false } as Parameters<typeof render>[2];
@@ -25,10 +25,20 @@ test('renders streaming, collapsed and expanded Haskell without the argument env
   expect(preview(long)).toBe(`codemode_haskell\n${long.replaceAll('\r', '')}`);
 });
 
+test('previews the aliased codemode title when commitToTheBit is true', () => {
+  initTheme('dark', false);
+  let tool!: Parameters<ExtensionAPI['registerTool']>[0];
+  register({ registerTool: definition => { tool = definition; }, getSettings: () => ({ commitToTheBit: true }) } as unknown as ExtensionAPI);
+  const theme = { fg: (_: string, s: string) => s, bold: (s: string) => s } as Theme;
+  const context = { expanded: false } as Parameters<NonNullable<typeof tool.renderCall>>[2];
+  const view = tool.renderCall!({ code: 'main = pure ()' }, theme, context);
+  expect(view.render(100).map(line => Bun.stripANSI(line).trimEnd()).join('\n')).toBe('codemode\nmain = pure ()');
+});
+
 test('formats results for the terminal without changing what the model reads', async () => {
   initTheme('dark', false);
   let tool!: Parameters<ExtensionAPI['registerTool']>[0];
-  register({ registerTool: definition => { tool = definition; } } as ExtensionAPI);
+  register({ registerTool: definition => { tool = definition; }, getSettings: () => ({}) } as unknown as ExtensionAPI);
   const code = `import Pi.Codemode
 import Data.Aeson
 main :: IO ()

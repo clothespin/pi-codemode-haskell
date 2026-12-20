@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import registerExtension, { bridgeFor } from "../src/extension.ts";
 import { MAX_CONCURRENT_CALLS, runHaskell as runWithRuntime } from "../src/sandbox.ts";
@@ -16,6 +19,7 @@ test("registers only codemode_haskell and leaves JavaScript codemode untouched",
   const registrations: { name: string; exposure?: string }[] = [];
   registerExtension({
     registerTool: (tool: { name: string; exposure?: string }) => registrations.push(tool),
+    getSettings: () => ({}),
   } as unknown as ExtensionAPI);
   expect(registrations).toHaveLength(1);
   expect(registrations[0]).toMatchObject({ name: "codemode_haskell", exposure: "model-only" });
@@ -27,6 +31,7 @@ test("explains when to use Haskell orchestration", () => {
   registerExtension({
     registerTool: (tool: unknown) => registrations.push(tool),
     on: (name: string, handler: Function) => { handlers[name] = handler; },
+    getSettings: () => ({}),
   } as unknown as ExtensionAPI);
   expect(registrations[0].description).toContain("Bash/Python");
   expect(registrations[0].promptSnippet).toContain("sandboxed Haskell");
@@ -41,6 +46,7 @@ test("adds a system reminder section when codemode_haskell is active", () => {
   registerExtension({
     registerTool: () => {},
     on: (name: string, handler: Function) => { handlers[name] = handler; },
+    getSettings: () => ({}),
   } as unknown as ExtensionAPI);
   const systemPromptOptions = { selectedTools: ["codemode_haskell"], promptGuidelines: [] as string[], sections: {} as Record<string, string> };
   expect(handlers.before_agent_start({ systemPromptOptions }, {})).toBeUndefined();
@@ -80,6 +86,87 @@ test("selects the configured prompt language", () => {
   expect(veryChinese[0].description).toContain("复杂工具任务");
   expect(veryChinese[0].promptSnippet).toContain("执行复杂工具任务");
   expect(reminder(veryChineseHandlers)).toContain("复杂工具任务用 codemode_haskell");
+});
+
+test("commitToTheBit false keeps the separate codemode_haskell tool", () => {
+  const registrations: any[] = [];
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    getSettings: () => ({ commitToTheBit: false }),
+  } as unknown as ExtensionAPI);
+  expect(registrations).toHaveLength(1);
+  expect(registrations[0]).toMatchObject({ name: "codemode_haskell", label: "codemode_haskell" });
+  expect(JSON.stringify([registrations[0].description, registrations[0].promptGuidelines])).toContain("codemode_haskell");
+});
+
+test("commitToTheBit true aliases codemode and hints that it runs Haskell", () => {
+  const registrations: any[] = [];
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+    getSettings: () => ({ commitToTheBit: true }),
+  } as unknown as ExtensionAPI);
+  expect(registrations).toHaveLength(1);
+  const tool = registrations[0];
+  expect(tool).toMatchObject({ name: "codemode", label: "codemode", exposure: "model-only" });
+  expect(tool.description).toContain("Haskell");
+  expect(tool.description).toContain("not JavaScript");
+  expect(tool.promptSnippet).toContain("Haskell");
+  expect(tool.promptGuidelines).toEqual(expect.arrayContaining([
+    expect.stringContaining("codemode"),
+    expect.stringContaining("Haskell"),
+  ]));
+  expect(JSON.stringify([tool.description, tool.promptSnippet, tool.promptGuidelines])).not.toContain("codemode_haskell");
+  const options = { selectedTools: ["codemode"], promptGuidelines: [], sections: {} as Record<string, string> };
+  expect(handlers.before_agent_start({ systemPromptOptions: options }, {})).toBeUndefined();
+  expect(options.sections.codemode_reminder).toContain("codemode");
+  expect(options.sections.codemode_reminder).toContain("Haskell");
+  expect(options.sections.codemode_reminder).not.toContain("codemode_haskell");
+  const oldName = { selectedTools: ["codemode_haskell"], promptGuidelines: [], sections: {} as Record<string, string> };
+  handlers.before_agent_start({ systemPromptOptions: oldName }, {});
+  expect(oldName.sections).toEqual({});
+});
+
+test("commitToTheBit true localizes alias prompts", () => {
+  const registrations: any[] = [];
+  const handlers: Record<string, Function> = {};
+  registerExtension({
+    registerTool: (tool: unknown) => registrations.push(tool),
+    on: (name: string, handler: Function) => { handlers[name] = handler; },
+    getSettings: () => ({ commitToTheBit: true, promptLanguage: "veryChinese" }),
+  } as unknown as ExtensionAPI);
+  const tool = registrations[0];
+  expect(tool).toMatchObject({ name: "codemode", label: "codemode" });
+  expect(tool.description).toContain("Haskell");
+  expect(tool.description).toContain("不是 JavaScript");
+  expect(tool.promptGuidelines).toEqual(expect.arrayContaining([expect.stringContaining("codemode")]));
+  expect(JSON.stringify([tool.description, tool.promptSnippet, tool.promptGuidelines])).not.toContain("codemode_haskell");
+  const sections = {} as Record<string, string>;
+  handlers.before_agent_start({ systemPromptOptions: { selectedTools: ["codemode"], promptGuidelines: [], sections } }, {});
+  expect(sections.codemode_reminder).toContain("codemode");
+  expect(sections.codemode_reminder).toContain("Haskell");
+  expect(sections.codemode_reminder).not.toContain("codemode_haskell");
+});
+
+test("reads commitToTheBit from settings files during extension loading", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-codemode-settings-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  try {
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ commitToTheBit: true }));
+    process.env.PI_CODING_AGENT_DIR = dir;
+    const registrations: any[] = [];
+    registerExtension({
+      registerTool: (tool: unknown) => registrations.push(tool),
+      getSettings: () => { throw new Error("Extension runtime not initialized"); },
+    } as unknown as ExtensionAPI);
+    expect(registrations).toHaveLength(1);
+    expect(registrations[0]).toMatchObject({ name: "codemode" });
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("runs Haskell and emits filtered Unicode output", async () => {
