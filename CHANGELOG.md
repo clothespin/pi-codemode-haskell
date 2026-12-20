@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tool results are formatted in the terminal: JSON and shown Aeson values (`Object (fromList …)`) are pretty-printed, strings containing newlines appear as real lines, and recognized code and diffs are syntax-highlighted. The model still receives the original plain text.
+- New `commitToTheBit` setting: when true, the Haskell runner registers as `codemode` (replacing Pi's JavaScript `codemode`) and its prompts describe the tool as Haskell, not JavaScript. Unset or false keeps `codemode_haskell` alongside JavaScript `codemode`.
 
 ## [0.2.0] - 2026-12-18
 

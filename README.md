@@ -1,6 +1,6 @@
 # Haskell codemode for Pi
 
-Let Pi call several tools, process their results in Haskell, and return just the answer to the model. `codemode_haskell` runs alongside JavaScript `codemode` without replacing it.
+Let Pi call several tools, process their results in Haskell, and return just the answer to the model. By default, `codemode_haskell` runs alongside JavaScript `codemode` without replacing it; `commitToTheBit` can alias it to `codemode` instead.
 
 ## Get started
 
@@ -51,6 +51,20 @@ Set the prompt language in `~/.pi/agent/settings.json` or the trusted project `.
 ```
 
 Choices: `english` (English startup + English turn reminder; default), `aLittleChinese` (English startup + Simplified Chinese turn reminder), or `veryChinese` (Simplified Chinese for both). The setting is read when the extension loads; restart or reload Pi after changing it.
+
+Set `commitToTheBit` in the same settings files to register the extension under the name `codemode`:
+
+```json
+{"commitToTheBit":true}
+```
+
+When true, the tool replaces Pi's JavaScript `codemode` and its prompts and reminders describe `codemode` as sandboxed Haskell, not JavaScript. Pi prints its normal warning that the built-in `codemode` extension was not loaded; that is expected. For a one-session run in this mode, use `--tools +codemode`:
+
+```sh
+pi -e ./src/extension.ts --tools +codemode
+```
+
+When unset or `false` (default), the tool is named `codemode_haskell` and JavaScript `codemode` stays available alongside it. This setting is also read when the extension loads; restart or reload Pi after changing it.
 
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
 
