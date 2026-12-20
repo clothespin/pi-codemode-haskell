@@ -58,13 +58,13 @@ Set `commitToTheBit` in the same settings files to register the extension under 
 {"commitToTheBit":true}
 ```
 
-When true, the tool replaces Pi's JavaScript `codemode` and its prompts and reminders describe `codemode` as sandboxed Haskell, not JavaScript. Pi prints its normal warning that the built-in `codemode` extension was not loaded; that is expected. For a one-session run in this mode, use `--tools +codemode`:
+At startup, the extension automatically manages Pi's `-builtin:codemode` setting in the appropriate global or trusted project settings file. It preserves other extension entries and reloads when the built-in extension set needs to change, so no second settings edit is required. When true, the tool replaces Pi's JavaScript `codemode` and its prompts and reminders describe `codemode` as sandboxed Haskell, not JavaScript. For a one-session run in this mode, use `--tools +codemode`:
 
 ```sh
 pi -e ./src/extension.ts --tools +codemode
 ```
 
-When unset or `false` (default), the tool is named `codemode_haskell` and JavaScript `codemode` stays available alongside it. This setting is also read when the extension loads; restart or reload Pi after changing it.
+When unset or `false` (default), the tool is named `codemode_haskell` and JavaScript `codemode` stays available alongside it. Turning alias mode off also removes the managed disable entry and restores the JavaScript tool. The extension tracks its own entries with an internal marker, so an unmarked manual `-builtin:codemode` entry is left alone in default mode. Restart or reload Pi after changing the setting.
 
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
 
