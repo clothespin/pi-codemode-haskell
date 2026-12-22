@@ -5,6 +5,8 @@ import { getAgentDir, highlightCode, keyHint, ProjectTrustStore, type ExtensionA
 import { Type } from "typebox";
 import { bridgeFor } from "./bridge.ts";
 import { DEFAULT_TIMEOUT, MAX_CONCURRENT_CALLS, runHaskell } from "./sandbox.ts";
+import { parsePromptLanguage, promptSet, readSettingsFile, reminder, type PromptLanguage } from "./prompts.ts";
+import { formatHaskellResult } from "./result-text.ts";
 import { renderOutput } from "./render.ts";
 
 import { runtimeSelector } from './runtime.ts';
@@ -14,92 +16,6 @@ export { bridgeFor } from "./bridge.ts";
 
 const DEFAULT_NAME = "codemode_haskell";
 const ALIAS_NAME = "codemode";
-type PromptLanguage = "english" | "aLittleChinese" | "veryChinese";
-interface PromptSet {
-  description: string;
-  rules: readonly string[];
-  snippet: string;
-  code: string;
-  timeout: (n: number) => string;
-}
-const english: PromptSet = {
-  description: [
-    'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
-    'Prefer over Bash/Python. Single call: use the direct tool.',
-    'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
-    'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
-  ].join("\n"),
-  rules: [
-    'Use codemode_haskell for multi-call, loop, filter, join, or parallel work.',
-    'Prefer codemode_haskell over Bash/Python heredocs.',
-    'Use direct tools for a single call.'
-  ],
-  snippet: "Run complex tool workflows in sandboxed Haskell.",
-  code: "Indented multiline Haskell with main :: IO (), no fences.",
-  timeout: (n: number) => `Includes compilation (default ${n}).`,
-};
-const chinese: PromptSet = {
-  description: [
-    '复杂工具任务：多次调用、循环、筛选、合并、并行。',
-    '优先于 Bash/Python；单次调用用直接工具。',
-    '导入 Pi.Codemode、Data.Aeson；用 emit 或 emitJson 输出。',
-    'callTool 抛错；tryTool 返回 Either；concurrentlyTools 最多并行 128 次。'
-  ].join("\n"),
-  rules: [
-    '复杂工具任务用 codemode_haskell：多次调用、循环、筛选、合并、并行。',
-    '优先用 codemode_haskell，避免 Bash/Python heredoc。',
-    '单次调用用直接工具。'
-  ],
-  snippet: "用 sandboxed Haskell 执行复杂工具任务。",
-  code: "多行 Haskell；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
-  timeout: (n: number) => `包含编译（默认 ${n}）。`,
-};
-const englishAlias: PromptSet = {
-  description: [
-    'Runs sandboxed Haskell, not JavaScript. Use codemode for complex tool work: many calls, loops, filters, joins, or parallel calls.',
-    'Prefer over Bash/Python. Single call: use the direct tool.',
-    'Import Pi.Codemode and Data.Aeson; emit results with emit or emitJson.',
-    'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
-  ].join("\n"),
-  rules: [
-    'Use codemode for multi-call, loop, filter, join, or parallel work; in this session codemode runs Haskell, not JavaScript.',
-    'Prefer codemode over Bash/Python heredocs.',
-    'Use direct tools for a single call.',
-    'Write Haskell with main :: IO (), importing Pi.Codemode and Data.Aeson; do not write JavaScript.'
-  ],
-  snippet: "Run complex tool workflows in sandboxed Haskell (not JavaScript).",
-  code: "Indented multiline Haskell (not JavaScript) with main :: IO (), no fences.",
-  timeout: (n: number) => `Includes compilation (default ${n}).`,
-};
-const chineseAlias: PromptSet = {
-  description: [
-    '本会话的 codemode 运行 sandboxed Haskell（不是 JavaScript），用于复杂工具任务：多次调用、循环、筛选、合并、并行。',
-    '优先于 Bash/Python；单次调用用直接工具。',
-    '导入 Pi.Codemode、Data.Aeson；用 emit 或 emitJson 输出。',
-    'callTool 抛错；tryTool 返回 Either；concurrentlyTools 最多并行 128 次。'
-  ].join("\n"),
-  rules: [
-    '复杂工具任务用 codemode（本会话运行 Haskell，不是 JavaScript）：多次调用、循环、筛选、合并、并行。',
-    '优先用 codemode，避免 Bash/Python heredoc。',
-    '单次调用用直接工具。',
-    '编写 Haskell，必须有 main :: IO ()，导入 Pi.Codemode 和 Data.Aeson；不要写 JavaScript。'
-  ],
-  snippet: "用 sandboxed Haskell（不是 JavaScript）执行复杂工具任务。",
-  code: "多行 Haskell（不是 JavaScript）；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
-  timeout: (n: number) => `包含编译（默认 ${n}）。`,
-};
-const englishReminder = "Use codemode_haskell for complex tool work; prefer it over Bash/Python.";
-const chineseReminder = "复杂工具任务用 codemode_haskell，优先于 Bash/Python。";
-const englishAliasReminder = "Use codemode for complex tool work; in this session codemode runs Haskell, not JavaScript; prefer it over Bash/Python.";
-const chineseAliasReminder = "复杂工具任务用 codemode（本会话运行 Haskell，不是 JavaScript），优先于 Bash/Python。";
-function promptSet(language: PromptLanguage, alias: boolean): PromptSet {
-  if (language === "veryChinese") return alias ? chineseAlias : chinese;
-  return alias ? englishAlias : english;
-}
-function reminder(language: PromptLanguage, alias: boolean): string {
-  if (language === "english") return alias ? englishAliasReminder : englishReminder;
-  return alias ? chineseAliasReminder : chineseReminder;
-}
 function configuredLanguage(pi: ExtensionAPI): PromptLanguage {
   let value: unknown;
   try {
@@ -110,18 +26,7 @@ function configuredLanguage(pi: ExtensionAPI): PromptLanguage {
     // Action methods throw while the extension is still loading; treat that as the default.
     return "english";
   }
-  return value === "aLittleChinese" || value === "veryChinese" ? value : "english";
-}
-function readSettingsFile(path: string): Record<string, unknown> {
-  try {
-    if (!existsSync(path)) return {};
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
-      : {};
-  } catch {
-    return {};
-  }
+  return parsePromptLanguage(value);
 }
 const RUNTIME_TRUST_KEY = "__piCodemodeHaskellRuntimeTrust";
 
@@ -465,18 +370,20 @@ export default function (pi: ExtensionAPI) {
       for (const { name } of loadout.registered) guidelines.set(name, loadout.getPromptGuidelines(name));
       return undefined;
     },
+    directCallError(toolName, loadout) {
+      if (loadout.declared.some(tool => tool.name === toolName)) return undefined;
+      if (!loadout.callable.some(tool => tool.name === toolName)) return undefined;
+      // In additional mode the built-in JavaScript codemode tool gives its own hint when active.
+      if (!promptAlias && loadout.declared.some(tool => tool.name === ALIAS_NAME)) return undefined;
+      return `Tool ${toolName} is not available as a direct tool call: call it from a ${name} script, as \`callTool "${toolName}" args\``;
+    },
     async execute(_id, { code, timeout_ms }, signal, _onUpdate, ctx) {
       const runtime = await selectRuntime((message: string, level: 'warning' | 'info') => {
         if (ctx.hasUI) ctx.ui.notify(message, level);
         else console.error(message);
       }, signal);
       const result = await runHaskell(code, bridgeFor(ctx, name => guidelines.get(name) ?? []), signal, timeout_ms ?? DEFAULT_TIMEOUT, runtime);
-      const text = [
-        `Haskell script ${result.error ? "failed" : "completed"} (${result.elapsedMs} ms)`,
-        ...result.output,
-        ...(result.stderr.trim() ? [`Diagnostics:\n${result.stderr.trimEnd()}`] : []),
-        ...(result.error ? [`Script error: ${result.error}`] : []),
-      ].join("\n");
+      const text = formatHaskellResult(result);
       return { content: [{ type: "text" as const, text }], details: { elapsedMs: result.elapsedMs }, isError: result.error !== undefined };
     },
   });

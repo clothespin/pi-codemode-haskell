@@ -56,7 +56,8 @@ const privateFile = join(home, "canary.txt");
 writeFileSync(privateFile, "private");
 const deniedFiles = JSON.stringify([privateFile, resolve("test", "windows-runtime-smoke.mts")]);
 const checkNetwork = (indent: string) => port === undefined ? "" : `
-${indent}(status, _, diagnostic) <- readProcessWithExitCode "X:\\\\bin\\\\pi-network-probe.exe" ["10.0.2.2", "${port}"] ""
+${indent}drive <- maybe (fail "missing PI_HASKELL_DRIVE") pure =<< lookupEnv "PI_HASKELL_DRIVE"
+${indent}(status, _, diagnostic) <- readProcessWithExitCode (drive ++ "\\\\bin\\\\pi-network-probe.exe") ["10.0.2.2", "${port}"] ""
 ${indent}if status /= ExitSuccess then fail ("sandbox TCP check failed: " ++ diagnostic) else pure ()`;
 const code = `{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
@@ -65,7 +66,7 @@ import Pi.Codemode
 import Language.Haskell.TH.Syntax (runIO)
 import System.IO (IOMode(ReadMode), hGetChar, withFile)
 import System.IO.Error (isDoesNotExistError, isPermissionError, tryIOError)
-${port === undefined ? "" : "import System.Exit (ExitCode(..))\nimport System.Process (readProcessWithExitCode)"}
+${port === undefined ? "" : "import System.Environment (lookupEnv)\nimport System.Exit (ExitCode(..))\nimport System.Process (readProcessWithExitCode)"}
 compileDenied :: Bool
 compileDenied = $(do
   (ipc, results) <- runIO $ do${checkNetwork("    ")}

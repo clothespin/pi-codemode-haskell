@@ -68,6 +68,29 @@ When unset or `false` (default), the tool is named `codemode_haskell` and JavaSc
 
 The terminal shows a highlighted source preview. Expand the tool row to see the full script.
 
+## Pi Roam
+
+Pi Roam 1.11.0 and newer can load this repository as the plugin `clothespin.haskell`. Install GHC and Aeson as described above for your platform, then add the plugin source:
+
+```sh
+pi-roam plugin install npm:@clothespin/pi-codemode-haskell
+# or from a local checkout:
+pi-roam plugin install "$PWD"
+```
+
+You can also add the npm package, git URL, or local folder with **Add plugin** on Pi Roam's Plugins page. Apply changes (or reload/restart the Pi) after installing or changing the plugin or its settings.
+
+In Roam, the plugin follows the same `commitToTheBit` setting in Pi's global settings file, `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json`):
+
+- **Additional mode (default):** the model gets the direct `codemode_haskell` tool beside Roam's JavaScript `codemode`, with a reminder section. Scripts call the session's callable tools through the Haskell bridge (`callTool`, `tryTool`, `listTools`, `describeTool`, `concurrentlyTools`). It keeps working when Roam's code mode is switched off.
+- **Alias mode (`{"commitToTheBit": true}`):** Roam's `codemode` tool and prompt section are wrapped in place to run sandboxed Haskell instead of JavaScript, and direct-call hints point at `callTool`. When Roam's code mode is off, the alias is dormant: no `codemode` tool or section is shown. Roam handles the alias itself, so the `-builtin:codemode` entry that Pi's extension manages is not needed here.
+
+`promptLanguage` works in both modes. Roam reads `commitToTheBit` and `promptLanguage` from the global Pi settings when a session worker starts, so apply/reload or restart the session after changing them. The plugin uses the same sandboxed GHC/Aeson runtimes and native launchers as the Pi extension.
+
+Roam's UI is only its front end: its server and per-session workers run natively on the same machine, so the plugin has the same per-platform runtime requirements as the Pi extension. Linux and macOS need only the setup above, and a macOS app started from Finder still finds Homebrew, GHCup, and system GHC in their standard locations. On FreeBSD the plugin uses the installed jail broker if Pi Roam is run there. On Windows, set `PI_HASKELL_WINDOWS_RUNTIME` in the environment of the `pi-roam` server before it starts (session workers inherit the server's environment), then restart the server. Each warm worker gets its own sandboxed GHCi process and private temporary input/scratch subdirectory, while concurrent workers using the same prepared compiler share one session-local drive mapping (preferring `X:`) that is removed when the last of them exits. Concurrent Roam sessions and Pi processes can therefore run Haskell side by side without consuming extra drive letters.
+
+To run this package's tests, use `bun test` for the Pi extension and `npm run test:roam` for the Pi Roam plugin tests.
+
 ### Windows with WSL2 (preview)
 
 From PowerShell, install or update WSL, then confirm your distro shows `VERSION 2` with `wsl --list --verbose`.
@@ -96,7 +119,7 @@ The installer creates the dedicated `pi-codemode` account, copies the Aeson pack
 
 Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core x64 is the local test target; SSH, services, Session 0, and Windows ARM64 are not supported. The extension refuses to run if the sandbox check fails.
 
-1. Extract a **dedicated copy** of the [GHC Windows x64 bindist](https://www.haskell.org/ghc/download_ghc_9_10_3.html) into a directory you own. Do not use a shared or system compiler installation, or a directory with junctions. Install Cabal separately and leave `X:` unused. GHC 9.10.3 with Aeson 2.2.3.0 is the tested combination.
+1. Extract a **dedicated copy** of the [GHC Windows x64 bindist](https://www.haskell.org/ghc/download_ghc_9_10_3.html) into a directory you own. Do not use a shared or system compiler installation, or a directory with junctions. Install Cabal separately. GHC 9.10.3 with Aeson 2.2.3.0 is the tested combination.
 2. From a checkout, build the private Cabal store and point Pi at it:
 
    ```powershell
@@ -105,7 +128,7 @@ Run Pi from an interactive desktop as a standard user. Windows Server 2022 Core 
    pi -e ./src/extension.ts --tools +codemode_haskell
    ```
 
-   Preparation builds Aeson and the precompiled `Pi.Codemode` package once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher grants its sandbox read/execute access to that directory and maps it to `X:` only in your logon session while the sandboxed worker is running.
+   Preparation builds Aeson and the precompiled `Pi.Codemode` package once. Pi checks the prepared compiler inside the sandbox before the first script. There is no automatic Windows compiler download. Keep the prepared directory separate from your project: the launcher grants its sandbox read/execute access to that directory and maps it to a shared drive letter (preferring `X:`) only in your logon session while any sandboxed worker using it is running. Each worker stages its source and scratch in its own temporary subdirectory. For Pi Roam, set `PI_HASKELL_WINDOWS_RUNTIME` before starting or restarting `pi-roam` so its session workers inherit it.
 
 ## Why Haskell? Stop at the first match
 
@@ -173,4 +196,4 @@ On Linux, compilation and execution run in private Linux namespaces with read-on
 
 The deadline includes compilation (30 seconds by default; `timeout_ms` accepts 100–120000). Each run allows 128 tool/discovery requests, 128 KiB of source, 1 MiB per message including a whole batch reply, 64 KiB of output and 8 KiB of diagnostics. Filter before emitting and split large batches. Linux processes are limited to 2 GiB of address space and 30 CPU seconds each, with 64 MiB of scratch space. macOS enforces 30 CPU seconds and a 64 MiB file-size limit; memory is not capped there. The Windows job limits the whole process tree to 2 GiB of committed memory and 32 active processes; the warm worker relies on the wall-clock deadline rather than an aggregate CPU limit. Windows does not impose a scratch disk quota.
 
-To run the tests locally, install the peer dependencies with `bun install` and run `bun test`.
+To run the tests locally, install the dependencies with `bun install` and run `bun test` (Pi extension) and `npm run test:roam` (Pi Roam plugin).

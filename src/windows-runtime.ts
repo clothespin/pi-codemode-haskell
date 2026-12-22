@@ -42,7 +42,7 @@ export function startWindowsSandbox(exe, args) {
     kill() {
       if (requested || child.exitCode !== null || child.signalCode !== null) return;
       requested = true;
-      // Let the launcher terminate and drain the job, then revoke temporary ACLs and X:.
+      // Let the launcher terminate and drain the job, then revoke the temporary ACL and remove the shared drive mapping if this was the last worker.
       try { writeFileSync(`${source}.cancel`, ''); }
       catch { child.kill(); return; }
       const backstop = setTimeout(() => child.kill(), 15_000).unref();

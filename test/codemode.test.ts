@@ -169,6 +169,37 @@ test("reads commitToTheBit from settings files during extension loading", () => 
   }
 });
 
+test("directCallError points script-only tool calls at callTool", () => {
+  const additional: any[] = [];
+  registerExtension({
+    registerTool: (tool: unknown) => additional.push(tool),
+    getSettings: () => ({ commitToTheBit: false }),
+  } as unknown as ExtensionAPI);
+  const loadout = (declared: string[], callable: string[]) => ({
+    declared: declared.map(name => ({ name })),
+    callable: callable.map(name => ({ name })),
+    registered: [],
+    getExposure: () => "direct",
+    getNamespace: () => undefined,
+    getPromptGuidelines: () => [],
+  }) as any;
+  expect(additional[0].directCallError("bash", loadout(["codemode_haskell"], ["codemode_haskell", "bash"])))
+    .toBe('Tool bash is not available as a direct tool call: call it from a codemode_haskell script, as `callTool "bash" args`');
+  // The built-in JavaScript codemode tool keeps its own hint when it is active alongside.
+  expect(additional[0].directCallError("bash", loadout(["codemode", "codemode_haskell"], ["codemode", "codemode_haskell", "bash"]))).toBeUndefined();
+  expect(additional[0].directCallError("codemode_haskell", loadout(["codemode_haskell"], ["codemode_haskell"]))).toBeUndefined();
+  expect(additional[0].directCallError("missing", loadout(["codemode_haskell"], ["codemode_haskell"]))).toBeUndefined();
+
+  const alias: any[] = [];
+  registerExtension({
+    registerTool: (tool: unknown) => alias.push(tool),
+    getSettings: () => ({ commitToTheBit: true }),
+  } as unknown as ExtensionAPI);
+  expect(alias[0].directCallError("bash", loadout(["codemode"], ["codemode", "bash"])))
+    .toBe('Tool bash is not available as a direct tool call: call it from a codemode script, as `callTool "bash" args`');
+  expect(alias[0].directCallError("codemode", loadout(["codemode"], ["codemode"]))).toBeUndefined();
+});
+
 test("runs Haskell and emits filtered Unicode output", async () => {
   const result = await runHaskell(prelude + `main = do
   emit "λ"

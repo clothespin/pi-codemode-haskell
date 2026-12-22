@@ -1,13 +1,47 @@
 {
   "name": "@clothespin/pi-codemode-haskell",
   "description": "Call Pi tools and filter their results in sandboxed Haskell.",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "license": "MIT",
   "type": "module",
-  "keywords": ["pi-package", "haskell", "codemode"],
-  "publishConfig": { "access": "public" },
-  "files": ["src", "haskell", "native", "CHANGELOG.md", "scripts/prepare-windows-runtime.ps1", "scripts/install-freebsd-broker.sh"],
-  "pi": { "extensions": ["./src/extension.ts"] },
-  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*", "typebox": "*" },
-  "scripts": { "test": "bun test", "postinstall": "node --experimental-strip-types src/install.mjs" }
+  "keywords": [
+    "pi-package",
+    "haskell",
+    "codemode"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "haskell",
+    "native",
+    "plugin.json",
+    "tsconfig.json",
+    "CHANGELOG.md",
+    "scripts/prepare-windows-runtime.ps1",
+    "scripts/install-freebsd-broker.sh"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/extension.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-roam": "^1.11.0",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "bun test",
+    "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test-roam/*.test.ts\"",
+    "postinstall": "node --experimental-strip-types src/install.mjs"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-roam": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
+    "typebox": "1.4.12"
+  }
 }

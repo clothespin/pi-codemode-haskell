@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## [0.4.0] - 2026-12-22
 
+### Pi 1.11 and Pi Roam
+
+- Works with Pi 1.11.0, including `directCallError` hints that point script-only tool calls at `callTool` when the model tries to call them directly.
+- Pi Roam plugin (`clothespin.haskell`): in additional mode (default), registers `codemode_haskell` as a direct tool beside Roam's JavaScript `codemode`; with `commitToTheBit`, replaces Roam's `codemode` tool and prompt section with the Haskell runner. The plugin reads `commitToTheBit` and `promptLanguage` from Pi's global settings when a session worker starts.
+- In Roam, `codemode_haskell` remains available when Roam code mode is off, while alias mode stays dormant with no `codemode` tool or section.
+- Roam scripts bridge to the session's callable Durable tools with the same `listTools`, `describeTool`, `callTool`, `tryTool`, and `concurrentlyTools` API as Pi, including structured outputs and error diagnostics.
+- Added Roam test coverage under `test-roam/` (`npm run test:roam`).
+- Windows: concurrent sandboxed workers using the prepared compiler share one session-local drive mapping (preferring `X:`) instead of allocating a drive letter per worker. Each worker stages inputs and scratch in its own temporary subdirectory and holds a delete-on-close lease; the mapping is removed when the last worker exits, and the setup mutex is released once the worker's shared-drive read access is granted, so concurrent Pi and Pi Roam session workers no longer serialize or fail on a shared `X:` mapping.
 - Tool results are formatted in the terminal: JSON and shown Aeson values (`Object (fromList …)`) are pretty-printed, strings containing newlines appear as real lines, and recognized code and diffs are syntax-highlighted. The model still receives the original plain text.
 - New `commitToTheBit` setting: when true, the Haskell runner registers as `codemode` (replacing Pi's JavaScript `codemode`) and its prompts describe the tool as Haskell, not JavaScript. Startup automatically manages the required `-builtin:codemode` entry and reloads when needed, avoiding duplicate-registration warnings without a second manual settings edit. Turning alias mode off removes the managed entry and restores the default tools.
 
