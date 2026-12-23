@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Script output
+
+- `print`, `putStrLn` and `putStr` no longer fail the script. Anything a script writes to stdout is returned as output, in order with its `emit`s, instead of failing with `Invalid Haskell protocol frame` (or, for a bare number such as `print 42`, the misleading `Expected a JSON object in Haskell protocol`). Output counts toward the 64 KiB limit, so a runaway `mapM_ print [1..]` stops with `Haskell output exceeds 64 KiB`. Printed text arrives exactly as written: bridge calls between writes do not break it up, so `putStr "a" >> callTool … >> putStrLn "b"` prints the line `ab`, and blank lines and a missing final newline are kept. Only `emit` starts a new line, as it always has (#8).
+- The host now recognizes the bridge's protocol messages by their exact shape (`emit`, `call`, `batch`, `list`, `describe` with exactly their keys) and treats every other stdout line as script output. The bridge and its precompiled copies are unchanged, so the fallback runtime and prepared Windows runtimes keep working as they are. A printed line that is exactly one of those messages is still read as one.
+
 ## [0.5.0] - 2026-12-22
 
 First npm release since 0.2.0. Version 0.4.0 was never published, so its changes (below) ship here too.
