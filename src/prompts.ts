@@ -109,7 +109,9 @@ export function reminder(language: PromptLanguage, alias: boolean): string {
  * (schemas stay on demand via listTools/describeTool).
  */
 export function aliasSectionBody(language: PromptLanguage, callableNames: readonly string[]): string {
-  const lines = language === "english"
+  // Only veryChinese is fully Chinese, matching promptSet: aLittleChinese keeps the English body
+  // so its lone Chinese line is the reminder.
+  const lines = language !== "veryChinese"
     ? [
         'Scripts call tools only with callTool (throws), tryTool (returns Either), or concurrentlyTools; there are no tools.* or api(...) functions. Discover schemas with listTools and describeTool.',
         SKELETON_EN,
