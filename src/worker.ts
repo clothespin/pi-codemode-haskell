@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool, HarnessPlugins } from "@earendil-works/pi-roam/v1/worker/harness";
 import { codemodeHaskellPlugin } from "./plugin.ts";
-import { parsePromptLanguage, piAgentDir, promptSet, readSettingsFile, reminder, type PromptLanguage } from "./prompts.ts";
+import { aliasSectionBody, parsePromptLanguage, piAgentDir, promptSet, readSettingsFile, reminder, type PromptLanguage } from "./prompts.ts";
 import { formatHaskellResult } from "./result-text.ts";
 import { createRuntime, launcherFileName } from "./runtime-core.ts";
 import { createNativeRunner, DEFAULT_TIMEOUT } from "./sandbox-core.ts";
@@ -140,10 +140,13 @@ function aliasExtension(
   }));
   const sectionWrap = wrapSection("codemode", (base) => ({
     ...base,
-    render: async (input, context) => {
-      const intro = reminder(language, true);
-      const rendered = await base.render(input, context);
-      return rendered ? `${intro}\n\n${rendered}` : intro;
+    // The built-in section documents the JavaScript API (tools.*, api(...)); in alias mode it contradicts
+    // the Haskell tool, so replace its body with the Haskell surface and the callable tool names.
+    render: (input) => {
+      const names = input.agent.callable
+        .filter((tool) => !SCRIPT_TOOLS.has(tool.name))
+        .map((tool) => tool.name);
+      return `${reminder(language, true)}\n\n${aliasSectionBody(language, names)}`;
     },
   }));
   return defineExtension({

@@ -6,6 +6,8 @@
 
 - `Pi.Codemode` now re-exports the aeson JSON-reading surface scripts need (`(.:)`, `(.:?)`, `Result`, `parseJSON`, `withObject`) and adds `getField` and `keys` for lens-free access to `callTool` results, after Roam test sessions burned repeated attempts guessing `Data.Aeson.Lens` and HashMap-style `KeyMap`.
 - Prompt rules now state that tool results are aeson Values to read with `(.:)`, `getField`, or `keys`, and that aeson-lens is not available.
+- Every `code` parameter description now shows the canonical script shape (`import Pi.Codemode` / `import Data.Aeson` / `main :: IO ()` / one `callTool` + `emitJson`), after Roam sessions kept guessing at call arities and `main` naming.
+- Roam alias mode replaces the built-in JavaScript codemode section instead of prepending to it: the section now states that scripts call tools only via `callTool`/`tryTool`/`concurrentlyTools` (no `tools.*`, no `api(...)`), shows the script shape, and lists the callable tool names, dropping the JavaScript API docs that contradicted the Haskell tool.
 
 ## [0.4.0] - 2026-12-22
 

@@ -5,6 +5,11 @@ import { fileURLToPath } from "node:url";
 
 export type PromptLanguage = "english" | "aLittleChinese" | "veryChinese";
 
+/** The one script shape every prompt set shows: imports, main, one call, one emit. */
+const SKELETON = 'main :: IO (); main = do { v <- callTool "bash" (object ["command" .= "ls"]); emitJson v }';
+const SKELETON_EN = `Shape: import Pi.Codemode; import Data.Aeson; ${SKELETON}`;
+const SKELETON_ZH = `形态：import Pi.Codemode；import Data.Aeson；${SKELETON}`;
+
 export interface PromptSet {
   description: string;
   rules: readonly string[];
@@ -27,7 +32,7 @@ const english: PromptSet = {
     'Tool results are aeson Values: read them with (.:), getField or keys; there is no aeson-lens.'
   ],
   snippet: "Run complex tool workflows in sandboxed Haskell.",
-  code: "Indented multiline Haskell with main :: IO (), no fences.",
+  code: `Indented multiline Haskell with ${SKELETON.split(";")[0]}, no fences. ${SKELETON_EN}`,
   timeout: (n: number) => `Includes compilation (default ${n}).`,
 };
 const chinese: PromptSet = {
@@ -44,7 +49,7 @@ const chinese: PromptSet = {
     '工具结果是 aeson Value：用 (.:)、getField 或 keys 读取；没有 aeson-lens。'
   ],
   snippet: "用 sandboxed Haskell 执行复杂工具任务。",
-  code: "多行 Haskell；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
+  code: `多行 Haskell；必须有 main :: IO ()；不要用 Markdown 代码围栏。${SKELETON_ZH}`,
   timeout: (n: number) => `包含编译（默认 ${n}）。`,
 };
 const englishAlias: PromptSet = {
@@ -62,7 +67,7 @@ const englishAlias: PromptSet = {
     'Tool results are aeson Values: read them with (.:), getField or keys; there is no aeson-lens.'
   ],
   snippet: "Run complex tool workflows in sandboxed Haskell (not JavaScript).",
-  code: "Indented multiline Haskell (not JavaScript) with main :: IO (), no fences.",
+  code: `Indented multiline Haskell (not JavaScript) with ${SKELETON.split(";")[0]}, no fences. ${SKELETON_EN}`,
   timeout: (n: number) => `Includes compilation (default ${n}).`,
 };
 const chineseAlias: PromptSet = {
@@ -80,7 +85,7 @@ const chineseAlias: PromptSet = {
     '工具结果是 aeson Value：用 (.:)、getField 或 keys 读取；没有 aeson-lens。'
   ],
   snippet: "用 sandboxed Haskell（不是 JavaScript）执行复杂工具任务。",
-  code: "多行 Haskell（不是 JavaScript）；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
+  code: `多行 Haskell（不是 JavaScript）；必须有 main :: IO ()；不要用 Markdown 代码围栏。${SKELETON_ZH}`,
   timeout: (n: number) => `包含编译（默认 ${n}）。`,
 };
 const englishReminder = "Use codemode_haskell for complex tool work; prefer it over Bash/Python.";
@@ -96,6 +101,25 @@ export function promptSet(language: PromptLanguage, alias: boolean): PromptSet {
 export function reminder(language: PromptLanguage, alias: boolean): string {
   if (language === "english") return alias ? englishAliasReminder : englishReminder;
   return alias ? chineseAliasReminder : chineseReminder;
+}
+
+/**
+ * The alias-mode codemode section body: replaces the built-in JavaScript section's docs with the Haskell
+ * surface, negating the `tools.*`/`api(...)` idioms that section teaches, and lists the callable tool names
+ * (schemas stay on demand via listTools/describeTool).
+ */
+export function aliasSectionBody(language: PromptLanguage, callableNames: readonly string[]): string {
+  const lines = language === "english"
+    ? [
+        'Scripts call tools only with callTool (throws), tryTool (returns Either), or concurrentlyTools; there are no tools.* or api(...) functions. Discover schemas with listTools and describeTool.',
+        SKELETON_EN,
+      ]
+    : [
+        '脚本只能通过 callTool（抛错）、tryTool（返回 Either）或 concurrentlyTools 调用工具；没有 tools.* 或 api(...) 函数。用 listTools 与 describeTool 查看模式。',
+        SKELETON_ZH,
+      ];
+  if (callableNames.length) lines.push(language === "english" ? `Callable tools: ${callableNames.join(", ")}` : `可调用的工具：${callableNames.join(", ")}`);
+  return lines.join("\n");
 }
 
 export function parsePromptLanguage(value: unknown): PromptLanguage {

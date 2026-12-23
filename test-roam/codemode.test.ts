@@ -175,6 +175,10 @@ it("alias mode replaces codemode with Haskell, prepends its reminder, and rewrit
     /^<codemode>\nUse codemode for complex tool work; in this session codemode runs Haskell, not JavaScript; prefer it over Bash\/Python\.\n\n/,
   );
   assert.match(sections.get("codemode") ?? "", /pi__things__workspace/);
+  // The JavaScript section body is replaced, not kept alongside the Haskell intro.
+  assert.match(sections.get("codemode") ?? "", /there are no tools\.\* or api\(\.\.\.\) functions/);
+  assert.match(sections.get("codemode") ?? "", /main :: IO \(\); main = do \{ v <- callTool/);
+  assert.doesNotMatch(sections.get("codemode") ?? "", /Namespaces of tools scripts can call/);
   assert.equal(sections.has("codemode_haskell_reminder"), false);
 });
 
