@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+First npm release since 0.2.0. Version 0.4.0 was never published, so its changes (below) ship here too.
+
+### Install
+
+- Fixed `npm install` / `pi install npm:@clothespin/pi-codemode-haskell` failing on current Node (reported and reproduced on Node 26.15.1) with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`: Node refuses to strip TypeScript types for files under `node_modules`, and the `postinstall` script imported `src/runtime.ts` that way. The script now loads the runtime modules through a local `node:module` load hook, imports them only on Linux, and runs as plain `node src/install.mjs`. Any setup failure, including a Node too old for the hook, only prints "Haskell setup will retry on first use" instead of failing the install. Thanks to @khaosoi for the report (#6) and fix (#7).
+
 ### Bridge and prompts
 
 - `Pi.Codemode` now re-exports the aeson JSON-reading surface scripts need (`(.:)`, `(.:?)`, `Result`, `parseJSON`, `withObject`) and adds `getField` and `objectKeys` for lens-free access to `callTool` results, after Roam test sessions burned repeated attempts guessing `Data.Aeson.Lens` and HashMap-style `KeyMap`.
