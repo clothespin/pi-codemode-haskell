@@ -466,6 +466,7 @@ class GhciWorker {
       truncated = bytes > MAX_OUTPUT;
     };
     // What the script itself writes to stdout (print, putStrLn, putStr) is output, delivered in order with emit.
+    // It stays one continuous stream across bridge calls and is only cut where an emit needs ordering.
     const scriptText = new ScriptText();
     const flushText = () => {
       const text = scriptText.take();
@@ -501,7 +502,7 @@ class GhciWorker {
         // The result marker can follow script text that had no newline, so look for it anywhere in the line.
         const marker = line.indexOf(RESULT_PREFIX);
         if (marker !== -1) {
-          if (marker > 0) scriptText.add(line.slice(0, marker));
+          if (marker > 0) scriptText.addPartial(line.slice(0, marker));
           flushText();
           const value = line.slice(marker + RESULT_PREFIX.length).trim();
           if (value === "OK") status = "ok";
@@ -514,13 +515,14 @@ class GhciWorker {
         if (Buffer.byteLength(line) > MAX_FRAME) throw new Error("Haskell output line exceeds 1 MiB");
         const { text, frame: request } = splitLine(line);
         if (!request) {
-          scriptText.add(text);
+          scriptText.addLine(text);
           if (scriptText.bytes > MAX_OUTPUT) flushText();
           continue;
         }
-        if (text) scriptText.add(text);
-        flushText();
+        // Text ahead of a frame on its line had no newline, so it continues after the call returns.
+        if (text) scriptText.addPartial(text);
         if (request.op === "emit") {
+          flushText();
           if (!("value" in request)) throw new Error("Missing emit value");
           emit(request.value);
           if (truncated) throw new Error("Haskell output exceeds 64 KiB");
@@ -558,6 +560,8 @@ class GhciWorker {
       this.healthy = false;
       let captured = "";
       try { captured = this.endCapture(); } catch { /* Keep partial diagnostics. */ }
+      const unsent = scriptText.take();
+      if (unsent !== undefined) emit(unsent);
       return {
         output,
         stderr: captured || stderr,
@@ -632,6 +636,7 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
     }
 
     // What the script itself writes to stdout (print, putStrLn, putStr) is output, delivered in order with emit.
+    // It stays one continuous stream across bridge calls and is only cut where an emit needs ordering.
     const scriptText = new ScriptText();
     function flushText() {
       const text = scriptText.take();
@@ -681,13 +686,14 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
             start = end + 1;
             const { text, frame: request } = splitLine(line);
             if (!request) {
-              scriptText.add(text);
+              scriptText.addLine(text);
               if (scriptText.bytes > MAX_OUTPUT) flushText();
               continue;
             }
-            if (text) scriptText.add(text);
-            flushText();
+            // Text ahead of a frame on its line had no newline, so it continues after the call returns.
+            if (text) scriptText.addPartial(text);
             if (request.op === "emit") {
+              flushText();
               if (!("value" in request)) throw new Error("Missing emit value");
               emit(request.value);
               if (truncated) throw new Error("Haskell output exceeds 64 KiB");
@@ -714,7 +720,7 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
           }
         }
         // Output after the last frame, including a final line without a newline.
-        if (pending.length) scriptText.add(pending.toString("utf8").replace(/\r$/, ""));
+        if (pending.length) scriptText.addPartial(pending.toString("utf8").replace(/\r$/, ""));
         pending = Buffer.alloc(0);
         flushText();
         const status = await closed;
@@ -729,6 +735,8 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
         if (diagnosticBytes > 8192) stderr += "\n[Diagnostics truncated]";
       }
     } catch (e) {
+      const unsent = scriptText.take();
+      if (unsent !== undefined) emit(unsent);
       error = (signal.aborted ? signal.reason : e) instanceof Error
         ? (signal.aborted ? signal.reason : e).message : String(signal.aborted ? signal.reason : e);
     } finally {

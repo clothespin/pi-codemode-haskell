@@ -64,27 +64,37 @@ export function splitLine(line: string): SplitLine {
 }
 
 /**
- * Lines the script wrote to stdout since the last frame. They are delivered as one output entry, in
- * order with the script's `emit`s.
+ * What the script wrote to stdout, kept exactly as written and delivered as a single output entry.
+ * Entries are joined with a newline downstream, so one trailing newline is left off here; every other
+ * newline, blank line and unterminated tail is preserved. Bridge calls between writes do not break it up,
+ * so `putStr "a" >> callTool … >> putStrLn "b"` is the line `ab`.
  */
 export class ScriptText {
-  private lines: string[] = [];
+  private parts: string[] = [];
   private size = 0;
 
-  /** Bytes held, counting one separator per line; used to stop runaway output early. */
+  /** Bytes held; used to stop runaway output early. */
   get bytes(): number { return this.size; }
 
-  add(text: string): void {
-    this.lines.push(text);
+  /** A complete line: the host's line reader consumed its newline. */
+  addLine(text: string): void {
+    this.parts.push(text, "\n");
     this.size += Buffer.byteLength(text) + 1;
   }
 
-  /** Everything added since the last call, or undefined if nothing was. */
+  /** Text with no newline after it (it shared its line with a bridge message or the end of the run). */
+  addPartial(text: string): void {
+    if (!text) return;
+    this.parts.push(text);
+    this.size += Buffer.byteLength(text);
+  }
+
+  /** Everything written since the last call, or undefined if nothing was. */
   take(): string | undefined {
-    if (!this.lines.length) return undefined;
-    const text = this.lines.join("\n");
-    this.lines = [];
+    if (!this.parts.length) return undefined;
+    const text = this.parts.join("");
+    this.parts = [];
     this.size = 0;
-    return text;
+    return text.endsWith("\n") ? text.slice(0, -1) : text;
   }
 }

@@ -67,14 +67,29 @@ test("recovery work is bounded on adversarial lines", () => {
   expect(Date.now() - started).toBeLessThan(1000);
 });
 
-test("ScriptText joins lines, tracks size and resets", () => {
+test("ScriptText keeps lines and partial text exactly as written", () => {
   const text = new ScriptText();
   expect(text.take()).toBeUndefined();
-  text.add("a");
-  text.add("");
-  text.add("λ");
-  expect(text.bytes).toBe(1 + 1 + 0 + 1 + 2 + 1);
+  text.addLine("a");
+  text.addLine("");
+  text.addLine("λ");
+  expect(text.bytes).toBe(2 + 1 + 3);
   expect(text.take()).toBe("a\n\nλ");
   expect(text.bytes).toBe(0);
   expect(text.take()).toBeUndefined();
+
+  // Partial text continues on the same line as what follows it.
+  text.addPartial("loading... ");
+  text.addPartial("");
+  text.addPartial("done");
+  text.addLine("!");
+  text.addPartial("tail");
+  expect(text.take()).toBe("loading... done!\ntail");
+
+  // Only the final newline is dropped (the entry separator restores it); blank lines are kept.
+  text.addLine("x");
+  text.addLine("");
+  expect(text.take()).toBe("x\n");
+  text.addLine("");
+  expect(text.take()).toBe("");
 });

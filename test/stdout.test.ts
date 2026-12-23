@@ -63,15 +63,51 @@ main = do
       expect(result.output).toEqual(["a\nb", "c", "d", "1", "e"]);
     });
 
-    test("text without a newline before a bridge call does not lose the request", async () => {
+    test("a line spanning a bridge call stays one line", async () => {
       const result = await go(prelude + `main :: IO ()
 main = do
-  putStr "loading... "
+  putStr "listing... "
   r <- callTool "echo" (object ["n" .= (1 :: Int)])
-  putStr "got it: "
+  putStrLn "done"
+  print (2 ^ 100 :: Integer)
   emitJson r`, async (req) => ({ value: { echoed: req.args } }));
       expect(result.error).toBeUndefined();
-      expect(result.output).toEqual(["loading... ", "got it: ", '{"echoed":{"n":1}}']);
+      expect(result.output).toEqual(["listing... done\n1267650600228229401496703205376", '{"echoed":{"n":1}}']);
+    });
+
+    test("printed text is unchanged by the bridge calls between it", async () => {
+      const result = await go(prelude + `main :: IO ()
+main = do
+  putStr "a"
+  _ <- callTool "echo" (object [])
+  putStr "b"
+  _ <- listTools
+  putStrLn "c"
+  putStrLn "d"
+  _ <- callTool "echo" (object [])
+  putStrLn "e"
+  [Right _] <- concurrentlyTools [ToolCall "echo" (object [])]
+  putStr "f"`, async () => ({ value: {} }));
+      expect(result.error).toBeUndefined();
+      expect(result.output).toEqual(["abc\nd\ne\nf"]);
+    });
+
+    test("an emit starts its own line after printed text", async () => {
+      const result = await go(`main :: IO ()
+main = putStr "abc" >> emit ("done" :: String) >> putStrLn "x" >> putStr "y"`);
+      expect(result.error).toBeUndefined();
+      expect(result.output).toEqual(["abc", "done", "x\ny"]);
+    });
+
+    test("text printed before a tool call survives a failure after it", async () => {
+      const result = await go(prelude + `main :: IO ()
+main = do
+  putStr "before "
+  _ <- callTool "echo" (object [])
+  putStr "after"
+  fail "boom"`, async () => ({ value: {} }));
+      expect(result.error).toBeDefined();
+      expect(result.output).toEqual(["before after"]);
     });
 
     test("a missing final newline and blank lines survive; unicode too", async () => {
