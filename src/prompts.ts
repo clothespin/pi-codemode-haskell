@@ -9,8 +9,8 @@ export type PromptLanguage = "english" | "aLittleChinese" | "veryChinese";
 const SKELETON = 'main :: IO (); main = do { v <- callTool "bash" (object ["command" .= "ls"]); emitJson v }';
 const SHAPE_EN = `Shape: ${SKELETON}`;
 const SHAPE_ZH = `形态：${SKELETON}`;
-const PRELUDE_EN = 'Prelude imports Pi.Codemode, Data.Aeson, Data.Aeson.Types (parseEither, parseMaybe), Data.Text (Text, T), Data.Vector (V), Data.Aeson.KeyMap (KM), Data.Map (Map), Data.Foldable (toList), Control.Monad (forM, forM_, when, unless), Data.Maybe (fromMaybe, mapMaybe, catMaybes, listToMaybe), Data.List (sort, sortOn, find, intercalate, isPrefixOf, isInfixOf), Data.Char (isDigit, isSpace, toLower), Data.Either, Data.Function (on), Text.Printf; LambdaCase, TupleSections, BlockArguments, ScopedTypeVariables and MultiWayIf are on.';
-const PRELUDE_ZH = '预置导入：Pi.Codemode、Data.Aeson、Data.Aeson.Types（parseEither、parseMaybe）、Data.Text（Text、T）、Data.Vector（V）、Data.Aeson.KeyMap（KM）、Data.Map（Map）、Data.Foldable（toList）、Control.Monad（forM、forM_、when、unless）、Data.Maybe（fromMaybe、mapMaybe、catMaybes、listToMaybe）、Data.List（sort、sortOn、find、intercalate、isPrefixOf、isInfixOf）、Data.Char（isDigit、isSpace、toLower）、Data.Either、Data.Function（on）、Text.Printf；已启用 LambdaCase、TupleSections、BlockArguments、ScopedTypeVariables、MultiWayIf。';
+const PRELUDE_EN = 'Prelude imports Pi.Codemode, Data.Aeson, Data.Aeson.Types (parseEither, parseMaybe), Data.Text (Text, T), Data.Vector (V), Data.Aeson.KeyMap (KM), Data.Aeson.Key (Key, fromText, toText), Data.Map (Map), Data.Foldable (toList), Control.Monad (forM, forM_, when, unless), Data.Maybe (fromMaybe, mapMaybe, catMaybes, listToMaybe), Data.List (sort, sortOn, find, intercalate, isPrefixOf, isInfixOf), Data.Char (isDigit, isSpace, toLower), Data.Either, Data.Function (on), Text.Printf; LambdaCase, TupleSections, BlockArguments, ScopedTypeVariables and MultiWayIf are on.';
+const PRELUDE_ZH = '预置导入：Pi.Codemode、Data.Aeson、Data.Aeson.Types（parseEither、parseMaybe）、Data.Text（Text、T）、Data.Vector（V）、Data.Aeson.KeyMap（KM）、Data.Aeson.Key（Key、fromText、toText）、Data.Map（Map）、Data.Foldable（toList）、Control.Monad（forM、forM_、when、unless）、Data.Maybe（fromMaybe、mapMaybe、catMaybes、listToMaybe）、Data.List（sort、sortOn、find、intercalate、isPrefixOf、isInfixOf）、Data.Char（isDigit、isSpace、toLower）、Data.Either、Data.Function（on）、Text.Printf；已启用 LambdaCase、TupleSections、BlockArguments、ScopedTypeVariables、MultiWayIf。';
 
 export interface PromptSet {
   description: string;
@@ -25,6 +25,7 @@ const english: PromptSet = {
     'Use for complex tool work: many calls, loops, filters, joins, or parallel calls.',
     'Prefer over Bash/Python. Single call: use the direct tool.',
     'Pi.Codemode and Data.Aeson are pre-imported; emit results with emit or emitJson.',
+    'Text is not String: use T.length/T.lines/T.null/T.unpack; KM.lookup takes a Key (fromText).',
     'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
   ].join("\n"),
   rules: [
@@ -42,6 +43,7 @@ const chinese: PromptSet = {
     '复杂工具任务：多次调用、循环、筛选、合并、并行。',
     '优先于 Bash/Python；单次调用用直接工具。',
     '已预置导入 Pi.Codemode、Data.Aeson；用 emit 或 emitJson 输出。',
+    'Text 不是 String：用 T.length、T.lines、T.null、T.unpack；KM.lookup 的参数是 Key（用 fromText）。',
     'callTool 抛错；tryTool 返回 Either；concurrentlyTools 最多并行 128 次。'
   ].join("\n"),
   rules: [
@@ -59,6 +61,7 @@ const englishAlias: PromptSet = {
     'Runs sandboxed Haskell, not JavaScript. Use codemode for complex tool work: many calls, loops, filters, joins, or parallel calls.',
     'Prefer over Bash/Python. Single call: use the direct tool.',
     'Pi.Codemode and Data.Aeson are pre-imported; emit results with emit or emitJson.',
+    'Text is not String: use T.length/T.lines/T.null/T.unpack; KM.lookup takes a Key (fromText).',
     'callTool throws; tryTool returns Either; concurrentlyTools runs up to 128 calls.'
   ].join("\n"),
   rules: [
@@ -77,6 +80,7 @@ const chineseAlias: PromptSet = {
     '本会话的 codemode 运行 sandboxed Haskell（不是 JavaScript），用于复杂工具任务：多次调用、循环、筛选、合并、并行。',
     '优先于 Bash/Python；单次调用用直接工具。',
     '已预置导入 Pi.Codemode、Data.Aeson；用 emit 或 emitJson 输出。',
+    'Text 不是 String：用 T.length、T.lines、T.null、T.unpack；KM.lookup 的参数是 Key（用 fromText）。',
     'callTool 抛错；tryTool 返回 Either；concurrentlyTools 最多并行 128 次。'
   ].join("\n"),
   rules: [

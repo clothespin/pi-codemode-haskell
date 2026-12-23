@@ -274,7 +274,10 @@ getName v = getField v "name" >>= \\case
 main :: IO ()
 main = do
   v <- callTool "echo" (object [])
-  let names = case getField v "users" of
+  let users = case v of
+        Object o -> KM.lookup (fromText "users") o
+        _ -> Nothing
+      names = case users of
         Just (Array a) -> sort [ n | o <- toList a, Just n <- [getName o], n /= "bo" ]
         _ -> []
       total = case parseEither (withObject "root" (.: "total")) v :: Either String Int of

@@ -168,6 +168,8 @@ In JavaScript, `files.map(probe)` calls every async `probe` immediately. A `forâ
 
 ## When you need every result
 
+Every script is prefixed with a prelude: the language extensions `OverloadedStrings`, `ExtendedDefaultRules`, `LambdaCase`, `TupleSections`, `BlockArguments`, `ScopedTypeVariables` and `MultiWayIf`, and imports of `Pi.Codemode`, `Data.Aeson` (plus `Data.Aeson.Types`), `Data.Text` (as `T`), `Data.Vector` (as `V`), `Data.Aeson.KeyMap` (as `KM`), `Data.Aeson.Key` (`Key`, `fromText`, `toText`), `Data.Map` (as `Map`), `Data.Foldable` (`toList`), `Control.Monad` (`forM`, `forM_`, `when`, `unless`, `void`), `Data.Maybe`, `Data.List`, `Data.Char`, `Data.Either`, `Data.Function` (`on`) and `Text.Printf`. Extra imports are fine, and a leading module header or pragma stays ahead of the prelude's imports. Diagnostics name the virtual `script.hs` at the user's own line and column.
+
 The `code` field takes plain Haskell source, without Markdown fences:
 
 ```haskell

@@ -27,6 +27,7 @@ const PRELUDE_IMPORTS = [
   'import Data.Aeson',
   'import Data.Aeson.Types (parseEither, parseMaybe)',
   'import qualified Data.Aeson.KeyMap as KM',
+  'import Data.Aeson.Key (Key, fromText, toText, fromString)',
   'import Data.Text (Text)',
   'import qualified Data.Text as T',
   'import qualified Data.Vector as V',
