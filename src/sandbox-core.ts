@@ -92,13 +92,17 @@ function headerLength(lines: readonly string[]): number {
   return i;
 }
 
-/** User source with the prelude prepended; line numbers still point at the user's own code. */
+/**
+ * User source with the prelude prepended; line numbers still point at the user's own code. The virtual
+ * filename is deliberately not "Main.hs": GHC prints a diagnostic's source excerpt by reading the
+ * physical file at the reported line, which would otherwise show prelude lines instead of the user's.
+ */
 export function preludeSource(code: string): string {
   const lines = code.split('\n');
   const head = headerLength(lines);
-  const out = [...PRELUDE_PRAGMAS, '{-# LINE 1 "Main.hs" #-}', ...lines.slice(0, head)];
+  const out = [...PRELUDE_PRAGMAS, '{-# LINE 1 "script.hs" #-}', ...lines.slice(0, head)];
   out.push('{-# LINE 1 "<prelude>" #-}', ...PRELUDE_IMPORTS);
-  out.push(`{-# LINE ${head + 1} "Main.hs" #-}`, ...lines.slice(head));
+  out.push(`{-# LINE ${head + 1} "script.hs" #-}`, ...lines.slice(head));
   return out.join('\n');
 }
 export const MAX_CONCURRENT_CALLS = 128;

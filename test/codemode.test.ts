@@ -311,7 +311,7 @@ main = emit (T.pack "ok" :: Text)`, unexpected);
 
 test("keeps original line numbers in diagnostics", async () => {
   const result = await runHaskell("main = do\n  emit \"a\"\n  undefinedName", unexpected);
-  expect(result.stderr).toMatch(/Main\.hs:3:/);
+  expect(result.stderr).toMatch(/script\.hs:3:/);
 });
 
 test("has neither the checkout nor inherited environment", async () => {
