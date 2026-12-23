@@ -12,14 +12,14 @@ const exec = promisify(execFile);
 const runtimes = {
   x64: {
     file: 'ghc-linux-x64.tar.xz',
-    digest: '1057d4f43726d05848f3567001734f7e82316009facaf9173927a14ff4c52336',
+    digest: '579281935dcc5ffbe6149ef370b3c26615b638bd27d01fe334374dbe00c853c3',
   },
   arm64: {
     file: 'ghc-linux-arm64.tar.xz',
-    digest: '8a41877fe88134bea5bf5717c66645abd1a3ad54492097d26067021fb3750d3b',
+    digest: '791bcc58e36d69e5be6d247a3d78a0803bec01c7899d747cd3c390afd13f30c1',
   },
 };
-const releaseUrl = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-2';
+const releaseUrl = 'https://github.com/clothespin/pi-codemode-haskell/releases/download/runtime-9.0.2-3';
 
 export function runtimeInfo(platform = process.platform, arch = process.arch) {
   if (platform !== 'linux') return null;

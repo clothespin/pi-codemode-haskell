@@ -79,7 +79,7 @@ test('uses a verified runtime asset for each supported architecture', () => {
   for (const arch of ['x64', 'arm64']) {
     const info = runtimeInfo('linux', arch);
     expect(info.file).toBe(`ghc-linux-${arch}.tar.xz`);
-    expect(info.url).toEndWith(`/runtime-9.0.2-2/${info.file}`);
+    expect(info.url).toEndWith(`/runtime-9.0.2-3/${info.file}`);
     expect(info.digest).toMatch(/^[a-f0-9]{64}$/);
   }
   expect(runtimeInfo('linux', 'riscv64')).toBeNull();

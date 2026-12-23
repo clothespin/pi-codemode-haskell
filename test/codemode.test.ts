@@ -294,14 +294,13 @@ main = do
 
 test("prelude keeps user pragmas and module headers valid", async () => {
   const result = await runHaskell(`-- leading comment
-{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE ViewPatterns #-}
 module Main where
-import GHC.Generics (Generic)
-data P = P { x :: Int } deriving (Generic, Show)
+f (length -> n) = n
 main :: IO ()
-main = emit (show (P 1))`, unexpected);
+main = emit (f ("abc" :: String))`, unexpected);
   expect(result.error).toBeUndefined();
-  expect(result.output).toEqual(["P {x = 1}"]);
+  expect(result.output).toEqual(["3"]);
 });
 
 test("explicit imports still work beside the prelude", async () => {
