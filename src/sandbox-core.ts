@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:chil
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { ScriptText, splitLine } from './protocol.ts';
 import { startWindowsSandbox } from './windows-runtime.ts';
 
 const MAX_FRAME = 1 << 20;
@@ -464,6 +465,14 @@ class GhciWorker {
       bytes += buffer.length;
       truncated = bytes > MAX_OUTPUT;
     };
+    // What the script itself writes to stdout (print, putStrLn, putStr) is output, delivered in order with emit.
+    const scriptText = new ScriptText();
+    const flushText = () => {
+      const text = scriptText.take();
+      if (text === undefined) return;
+      emit(text);
+      if (truncated) throw new Error("Haskell output exceeds 64 KiB");
+    };
     try {
       signal.throwIfAborted();
       await this.writeSource(code);
@@ -484,24 +493,33 @@ class GhciWorker {
       await this.command("import qualified System.Environment as PiEnv", signal);
       this.send(RUN_EXPR);
       let status: "ok" | "err" | undefined;
+      let resultSeen = false;
       while (true) {
         const line = await abortable(this.lines.nextLine(), signal);
         if (line === null) throw this.exitedError();
-        if (line === "" || line === PROMPT_LINE) {
-          if (line === PROMPT_LINE) break;
-          continue;
-        }
-        if (line.startsWith(RESULT_PREFIX)) {
-          const value = line.slice(RESULT_PREFIX.length).trim();
+        if (line === PROMPT_LINE) { flushText(); break; }
+        // The result marker can follow script text that had no newline, so look for it anywhere in the line.
+        const marker = line.indexOf(RESULT_PREFIX);
+        if (marker !== -1) {
+          if (marker > 0) scriptText.add(line.slice(0, marker));
+          flushText();
+          const value = line.slice(marker + RESULT_PREFIX.length).trim();
           if (value === "OK") status = "ok";
           else if (value === "ERR") status = "err";
+          resultSeen = true;
           continue;
         }
-        if (Buffer.byteLength(line) > MAX_FRAME) throw new Error("Haskell protocol frame exceeds 1 MiB");
-        let request: unknown;
-        try { request = JSON.parse(line); }
-        catch { throw new Error("Invalid Haskell protocol frame; use emit or emitJson instead of writing to stdout"); }
-        if (!object(request)) throw new Error("Expected a JSON object in Haskell protocol");
+        // After the result only GHCi's prompt padding remains.
+        if (resultSeen) continue;
+        if (Buffer.byteLength(line) > MAX_FRAME) throw new Error("Haskell output line exceeds 1 MiB");
+        const { text, frame: request } = splitLine(line);
+        if (!request) {
+          scriptText.add(text);
+          if (scriptText.bytes > MAX_OUTPUT) flushText();
+          continue;
+        }
+        if (text) scriptText.add(text);
+        flushText();
         if (request.op === "emit") {
           if (!("value" in request)) throw new Error("Missing emit value");
           emit(request.value);
@@ -613,6 +631,15 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
       truncated = bytes > MAX_OUTPUT;
     }
 
+    // What the script itself writes to stdout (print, putStrLn, putStr) is output, delivered in order with emit.
+    const scriptText = new ScriptText();
+    function flushText() {
+      const text = scriptText.take();
+      if (text === undefined) return;
+      emit(text);
+      if (truncated) throw new Error("Haskell output exceeds 64 KiB");
+    }
+
     try {
       signal.throwIfAborted();
       checkPlatform();
@@ -646,15 +673,20 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
           while (start < chunk.length) {
             const end = chunk.indexOf(10, start);
             const part = chunk.subarray(start, end === -1 ? chunk.length : end);
-            if (pending.length + part.length > MAX_FRAME) throw new Error("Haskell protocol frame exceeds 1 MiB");
+            if (pending.length + part.length > MAX_FRAME) throw new Error("Haskell output line exceeds 1 MiB");
             pending = pending.length ? Buffer.concat([pending, part]) : part;
             if (end === -1) break;
-            let request: unknown;
-            try { request = JSON.parse(pending.toString("utf8")); }
-            catch { throw new Error("Invalid Haskell protocol frame; use emit or emitJson instead of writing to stdout"); }
+            const line = pending.toString("utf8").replace(/\r$/, "");
             pending = Buffer.alloc(0);
             start = end + 1;
-            if (!object(request)) throw new Error("Expected a JSON object in Haskell protocol");
+            const { text, frame: request } = splitLine(line);
+            if (!request) {
+              scriptText.add(text);
+              if (scriptText.bytes > MAX_OUTPUT) flushText();
+              continue;
+            }
+            if (text) scriptText.add(text);
+            flushText();
             if (request.op === "emit") {
               if (!("value" in request)) throw new Error("Missing emit value");
               emit(request.value);
@@ -681,11 +713,14 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
             }), signal);
           }
         }
+        // Output after the last frame, including a final line without a newline.
+        if (pending.length) scriptText.add(pending.toString("utf8").replace(/\r$/, ""));
+        pending = Buffer.alloc(0);
+        flushText();
         const status = await closed;
         signal.throwIfAborted();
         if (launchError) throw launchError;
         if (status !== 0) throw new Error(`Haskell sandbox exited ${status ?? "after a signal"}`);
-        if (pending.length) throw new Error("Incomplete Haskell protocol frame");
       } finally {
         kill();
         await closed;
