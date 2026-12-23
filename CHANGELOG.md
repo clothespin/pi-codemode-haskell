@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Script output
 
 - `print`, `putStrLn` and `putStr` no longer fail the script. Anything a script writes to stdout is returned as output, in order with its `emit`s, instead of failing with `Invalid Haskell protocol frame` (or, for a bare number such as `print 42`, the misleading `Expected a JSON object in Haskell protocol`). Output counts toward the 64 KiB limit, so a runaway `mapM_ print [1..]` stops with `Haskell output exceeds 64 KiB`. Printed text arrives exactly as written: bridge calls between writes do not break it up, so `putStr "a" >> callTool … >> putStrLn "b"` prints the line `ab`, and blank lines and a missing final newline are kept. Only `emit` starts a new line, as it always has (#8).
