@@ -2,9 +2,15 @@
 module Pi.Codemode
   ( callTool, tryTool, ToolCall(..), concurrentlyTools
   , listTools, describeTool, emit, emitJson
+  -- * Reading tool results: they are aeson Values. Use these instead of
+  -- guessing: there is no aeson-lens, and KeyMap is its own type, not HashMap.
+  , getField, keys
+  , (.:), (.:?)
+  , Result(..), parseJSON, withObject
   ) where
 
-import Data.Aeson (ToJSON, Value(..), object, (.=), encode, eitherDecodeStrict')
+import Data.Aeson (ToJSON, Value(..), object, (.=), encode, eitherDecodeStrict', (.:), (.:?), Result(..), parseJSON, withObject)
+import Data.Aeson.Key (fromText, toText)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as LBS
@@ -34,6 +40,16 @@ decodeReply _ = invalidReply
 
 unwrap :: Either Text a -> IO a
 unwrap = either (ioError . userError . T.unpack) pure
+
+-- | Look up a field of a top-level JSON object: @getField v "name" :: Maybe Value@.
+getField :: Value -> Text -> Maybe Value
+getField (Object obj) key = KM.lookup (fromText key) obj
+getField _ _ = Nothing
+
+-- | The keys of a top-level JSON object, in document order; @[]@ for other values.
+keys :: Value -> [Text]
+keys (Object obj) = map toText (KM.keys obj)
+keys _ = []
 
 tryTool :: Text -> Value -> IO (Either Text Value)
 tryTool name args = request (object ["op" .= String "call", "name" .= name, "args" .= args])

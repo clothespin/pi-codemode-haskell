@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Bridge and prompts
+
+- `Pi.Codemode` now re-exports the aeson JSON-reading surface scripts need (`(.:)`, `(.:?)`, `Result`, `parseJSON`, `withObject`) and adds `getField` and `keys` for lens-free access to `callTool` results, after Roam test sessions burned repeated attempts guessing `Data.Aeson.Lens` and HashMap-style `KeyMap`.
+- Prompt rules now state that tool results are aeson Values to read with `(.:)`, `getField`, or `keys`, and that aeson-lens is not available.
+
 ## [0.4.0] - 2026-12-22
 
 ### Pi 1.11 and Pi Roam

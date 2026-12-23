@@ -23,7 +23,8 @@ const english: PromptSet = {
   rules: [
     'Use codemode_haskell for multi-call, loop, filter, join, or parallel work.',
     'Prefer codemode_haskell over Bash/Python heredocs.',
-    'Use direct tools for a single call.'
+    'Use direct tools for a single call.',
+    'Tool results are aeson Values: read them with (.:), getField or keys; there is no aeson-lens.'
   ],
   snippet: "Run complex tool workflows in sandboxed Haskell.",
   code: "Indented multiline Haskell with main :: IO (), no fences.",
@@ -39,7 +40,8 @@ const chinese: PromptSet = {
   rules: [
     '复杂工具任务用 codemode_haskell：多次调用、循环、筛选、合并、并行。',
     '优先用 codemode_haskell，避免 Bash/Python heredoc。',
-    '单次调用用直接工具。'
+    '单次调用用直接工具。',
+    '工具结果是 aeson Value：用 (.:)、getField 或 keys 读取；没有 aeson-lens。'
   ],
   snippet: "用 sandboxed Haskell 执行复杂工具任务。",
   code: "多行 Haskell；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
@@ -56,7 +58,8 @@ const englishAlias: PromptSet = {
     'Use codemode for multi-call, loop, filter, join, or parallel work; in this session codemode runs Haskell, not JavaScript.',
     'Prefer codemode over Bash/Python heredocs.',
     'Use direct tools for a single call.',
-    'Write Haskell with main :: IO (), importing Pi.Codemode and Data.Aeson; do not write JavaScript.'
+    'Write Haskell with main :: IO (), importing Pi.Codemode and Data.Aeson; do not write JavaScript.',
+    'Tool results are aeson Values: read them with (.:), getField or keys; there is no aeson-lens.'
   ],
   snippet: "Run complex tool workflows in sandboxed Haskell (not JavaScript).",
   code: "Indented multiline Haskell (not JavaScript) with main :: IO (), no fences.",
@@ -73,7 +76,8 @@ const chineseAlias: PromptSet = {
     '复杂工具任务用 codemode（本会话运行 Haskell，不是 JavaScript）：多次调用、循环、筛选、合并、并行。',
     '优先用 codemode，避免 Bash/Python heredoc。',
     '单次调用用直接工具。',
-    '编写 Haskell，必须有 main :: IO ()，导入 Pi.Codemode 和 Data.Aeson；不要写 JavaScript。'
+    '编写 Haskell，必须有 main :: IO ()，导入 Pi.Codemode 和 Data.Aeson；不要写 JavaScript。',
+    '工具结果是 aeson Value：用 (.:)、getField 或 keys 读取；没有 aeson-lens。'
   ],
   snippet: "用 sandboxed Haskell（不是 JavaScript）执行复杂工具任务。",
   code: "多行 Haskell（不是 JavaScript）；必须有 main :: IO ()；不要用 Markdown 代码围栏。",
