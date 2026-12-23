@@ -4,7 +4,7 @@ module Pi.Codemode
   , listTools, describeTool, emit, emitJson
   -- * Reading tool results: they are aeson Values. Use these instead of
   -- guessing: there is no aeson-lens, and KeyMap is its own type, not HashMap.
-  , getField, keys
+  , getField, objectKeys
   , (.:), (.:?)
   , Result(..), parseJSON, withObject
   ) where
@@ -47,9 +47,9 @@ getField (Object obj) key = KM.lookup (fromText key) obj
 getField _ _ = Nothing
 
 -- | The keys of a top-level JSON object, in document order; @[]@ for other values.
-keys :: Value -> [Text]
-keys (Object obj) = map toText (KM.keys obj)
-keys _ = []
+objectKeys :: Value -> [Text]
+objectKeys (Object obj) = map toText (KM.keys obj)
+objectKeys _ = []
 
 tryTool :: Text -> Value -> IO (Either Text Value)
 tryTool name args = request (object ["op" .= String "call", "name" .= name, "args" .= args])

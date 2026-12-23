@@ -265,6 +265,50 @@ main = do
   expect(result.output).toEqual(['{"echoed":{"command":"hi","timeout":30}}', "3"]);
 });
 
+test("prelude supplies common imports and extensions without writing any", async () => {
+  const result = await runHaskell(`getName :: Value -> Maybe Text
+getName v = getField v "name" >>= \\case
+  String s -> Just s
+  _ -> Nothing
+
+main :: IO ()
+main = do
+  v <- callTool "echo" (object [])
+  let names = case getField v "users" of
+        Just (Array a) -> sort [ n | o <- toList a, Just n <- [getName o], n /= "bo" ]
+        _ -> []
+      total = case parseEither (withObject "root" (.: "total")) v :: Either String Int of
+        Right n -> n
+        Left e -> error e
+  forM_ names emit
+  emitJson (object ["total" .= total, "keys" .= objectKeys v])`, async () => ({
+    value: { total: 7, users: [{ name: "cy" }, { name: "bo" }, { name: "ann" }] },
+  }));
+  expect(result.error).toBeUndefined();
+  expect(result.stderr).toBe("");
+  expect(result.output).toEqual(["ann", "cy", '{"keys":["total","users"],"total":7}']);
+});
+
+test("prelude keeps user pragmas and module headers valid", async () => {
+  const result = await runHaskell(`-- leading comment
+{-# LANGUAGE DeriveGeneric #-}
+module Main where
+import GHC.Generics (Generic)
+data P = P { x :: Int } deriving (Generic, Show)
+main :: IO ()
+main = emit (show (P 1))`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(["P {x = 1}"]);
+});
+
+test("explicit imports still work beside the prelude", async () => {
+  const result = await runHaskell(prelude + `import qualified Data.Text as T
+main :: IO ()
+main = emit (T.pack "ok" :: Text)`, unexpected);
+  expect(result.error).toBeUndefined();
+  expect(result.output).toEqual(["ok"]);
+});
+
 test("keeps original line numbers in diagnostics", async () => {
   const result = await runHaskell("main = do\n  emit \"a\"\n  undefinedName", unexpected);
   expect(result.stderr).toMatch(/Main\.hs:3:/);

@@ -8,10 +8,99 @@ const MAX_FRAME = 1 << 20;
 const MAX_OUTPUT = 64 << 10;
 const MAX_SOURCE = 128 << 10;
 const MAX_REQUESTS = 128;
-// Idiomatic Haskell JSON code expects OverloadedStrings; ExtendedDefaultRules
-// keeps unannotated string literals (e.g. `length "abc"`) unambiguous. The
-// LINE pragma maps diagnostics back to the user's own line numbers.
-const DEFAULT_PRAGMAS = '{-# LANGUAGE OverloadedStrings #-}\n{-# LANGUAGE ExtendedDefaultRules #-}\n{-# LINE 1 "Main.hs" #-}\n';
+// Every script gets a prelude: the pragmas scripts expect and the imports
+// nearly every script needs, so models do not have to guess (and mis-guess)
+// which modules aeson's types come from. The LINE pragmas map diagnostics back
+// to the user's own line numbers; the prelude's own lines map to <prelude>.
+const PRELUDE_PRAGMAS = [
+  '{-# LANGUAGE OverloadedStrings #-}',
+  '{-# LANGUAGE ExtendedDefaultRules #-}',
+  '{-# LANGUAGE LambdaCase #-}',
+  '{-# LANGUAGE TupleSections #-}',
+  '{-# LANGUAGE BlockArguments #-}',
+  '{-# LANGUAGE ScopedTypeVariables #-}',
+  '{-# LANGUAGE MultiWayIf #-}',
+  '{-# OPTIONS_GHC -Wno-unused-imports #-}',
+];
+const PRELUDE_IMPORTS = [
+  'import Pi.Codemode',
+  'import Data.Aeson',
+  'import Data.Aeson.Types (parseEither, parseMaybe)',
+  'import qualified Data.Aeson.KeyMap as KM',
+  'import Data.Text (Text)',
+  'import qualified Data.Text as T',
+  'import qualified Data.Vector as V',
+  'import Data.Foldable (toList)',
+  'import Control.Monad (forM, forM_, when, unless, void, mplus, join)',
+  'import Control.Applicative ((<|>))',
+  'import Data.Maybe (fromMaybe, mapMaybe, catMaybes, listToMaybe, maybeToList)',
+  'import Data.List (sort, sortOn, sortBy, find, partition, intercalate, groupBy, isPrefixOf, isSuffixOf, isInfixOf, elemIndex, nub)',
+  'import Data.Char (isDigit, isAlpha, isSpace, isAlphaNum, toLower, toUpper, digitToInt)',
+  'import Data.Either (partitionEithers, lefts, rights, isRight, isLeft, fromRight, fromLeft)',
+  'import Data.Function (on)',
+  'import qualified Data.Map.Strict as Map',
+  'import Text.Printf (printf)',
+];
+
+/** Nested block-comment depth after scanning one line. */
+function scanBlockComment(line: string, depth: number): number {
+  let i = 0;
+  while (i < line.length) {
+    if (line.startsWith('{-', i)) { depth++; i += 2; }
+    else if (line.startsWith('-}', i)) { depth = Math.max(0, depth - 1); i += 2; }
+    else i++;
+  }
+  return depth;
+}
+
+/**
+ * The number of leading lines that must stay ahead of the prelude's imports:
+ * blank lines, comments, file-header pragmas, and a module header. Practically
+ * every script has none of these, so the prelude goes straight at the top.
+ */
+function headerLength(lines: readonly string[]): number {
+  let i = 0;
+  let blockDepth = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (blockDepth > 0) {
+      blockDepth = scanBlockComment(line, blockDepth);
+      i++;
+      continue;
+    }
+    const trimmed = line.trimStart();
+    if (trimmed === '' || trimmed.startsWith('--')) { i++; continue; }
+    if (trimmed.startsWith('{-#')) {
+      // A file-header pragma, possibly spanning lines.
+      while (!lines[i]!.includes('#-}') && i + 1 < lines.length) i++;
+      i++;
+      continue;
+    }
+    if (trimmed.startsWith('{-')) {
+      blockDepth = scanBlockComment(line, 0);
+      i++;
+      continue;
+    }
+    if (/^module\s/.test(trimmed)) {
+      // Module header, possibly spanning lines until `where`.
+      while (!/\bwhere\b/.test(lines[i]!) && i + 1 < lines.length) i++;
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/** User source with the prelude prepended; line numbers still point at the user's own code. */
+export function preludeSource(code: string): string {
+  const lines = code.split('\n');
+  const head = headerLength(lines);
+  const out = [...PRELUDE_PRAGMAS, '{-# LINE 1 "Main.hs" #-}', ...lines.slice(0, head)];
+  out.push('{-# LINE 1 "<prelude>" #-}', ...PRELUDE_IMPORTS);
+  out.push(`{-# LINE ${head + 1} "Main.hs" #-}`, ...lines.slice(head));
+  return out.join('\n');
+}
 export const MAX_CONCURRENT_CALLS = 128;
 export const DEFAULT_TIMEOUT = 30_000;
 
@@ -190,7 +279,7 @@ class GhciWorker {
     const dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
     const source = join(dir, "Main.hs");
     try {
-      await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
+      await writeFile(source, preludeSource(code), { mode: 0o600 });
       signal.throwIfAborted();
       const worker = new GhciWorker(startSandbox, dir, source, runtime, code, hasPrecompiled);
       worker.ref();
@@ -307,7 +396,7 @@ class GhciWorker {
   }
 
   private async writeSource(code: string) {
-    const content = DEFAULT_PRAGMAS + code;
+    const content = preludeSource(code);
     if (process.platform === "win32") {
       await writeFile(this.jobSource, content);
     } else if (process.platform === "darwin") {
@@ -525,7 +614,7 @@ function createLegacyRunner(startSandbox: SandboxLauncher, checkPlatform: () => 
       if (Buffer.byteLength(code) > MAX_SOURCE) throw new Error("Haskell source exceeds 128 KiB");
       dir = await mkdtemp(join(tmpdir(), "pi-haskell-"));
       const source = join(dir, "Main.hs");
-      await writeFile(source, DEFAULT_PRAGMAS + code, { mode: 0o600 });
+      await writeFile(source, preludeSource(code), { mode: 0o600 });
       signal.throwIfAborted();
 
       // Both compilation and execution happen inside the sandbox, including TH and GHC plugins.
